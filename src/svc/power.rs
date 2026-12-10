@@ -89,6 +89,12 @@ pub fn push() {
     });
 }
 
+pub fn set_profile(name: &str) {
+    spawn(&["powerprofilesctl", "set", name]);
+    P.with(|p| p.borrow_mut().profile = name.to_string());
+    push();
+}
+
 pub fn wire(ui: &Ui) {
     ui.on_set_brightness(set_brightness);
     ui.on_toggle_dnd(toggle_dnd);
@@ -108,9 +114,7 @@ pub fn wire(ui: &Ui) {
             let i = order.iter().position(|o| *o == p.borrow().profile).unwrap_or(1);
             order[(i + 1) % order.len()].to_string()
         });
-        spawn(&["powerprofilesctl", "set", &next]);
-        P.with(|p| p.borrow_mut().profile = next);
-        push();
+        set_profile(&next);
     });
     ui.on_power(|a| {
         match a.as_str() {

@@ -158,6 +158,7 @@ pub fn run() -> Result<()> {
     event_loop.dispatch(Duration::from_millis(50), &mut state)?; // les écrans
     crate::shell::start(&mut state, &handle, &qh);
     state.started = true;
+    crate::lock::resume();
 
     while !state.exit {
         slint::platform::update_timers_and_animations();

@@ -148,17 +148,19 @@ pub fn search(q: &str) {
     }
 }
 
+fn app(e: &Entry) -> App {
+    let icon = ICONS.with(|c| c.borrow().get(&e.icon).cloned().flatten());
+    App {
+        name: e.name.as_str().into(),
+        sub: if e.generic.is_empty() { e.comment.to_uppercase() } else { e.generic.to_uppercase() }.into(),
+        has_icon: icon.is_some(),
+        icon: icon.as_ref().map(|i| i.0.clone()).unwrap_or_default(),
+        gray: icon.map(|i| i.1).unwrap_or_default(),
+    }
+}
+
 fn show(shown: &[Entry]) {
-    let apps: Vec<App> = shown.iter().map(|e| {
-        let icon = ICONS.with(|c| c.borrow().get(&e.icon).cloned().flatten());
-        App {
-            name: e.name.as_str().into(),
-            sub: if e.generic.is_empty() { e.comment.to_uppercase() } else { e.generic.to_uppercase() }.into(),
-            has_icon: icon.is_some(),
-            icon: icon.as_ref().map(|i| i.0.clone()).unwrap_or_default(),
-            gray: icon.map(|i| i.1).unwrap_or_default(),
-        }
-    }).collect();
+    let apps: Vec<App> = shown.iter().map(app).collect();
     each(|u| u.set_apps(model(apps.clone())));
 }
 

@@ -115,6 +115,13 @@ export global Ui {
     callback home-day-shift(int);
     callback home-note-add(string);
     callback home-note-open(string);
+    // Minuteur (aussi dans l'îlot), presse-papiers, téléchargements, applis, capture
+    in property <bool> timer-on; in property <string> timer-left; in property <float> timer-p;
+    callback home-timer(int); // minutes, 0 = arrêter
+    in property <[Clip]> home-clips; callback home-clip(string);
+    callback home-shot(string);
+    callback home-profile(string);
+    callback home-bt-scan(bool);
 }
 
 // ── Petites pièces ──────────────────────────────────────────────────────────
@@ -997,6 +1004,7 @@ export component Island inherits Window {
                     } }
                     if Ui.laptop && Ui.on-battery && Ui.battery < 0.2: DotText { text: round(Ui.battery * 100); font-size: 15px; color: Theme.red; }
                     if Ui.phone: Icon { name: "smartphone"; size: 14px; }
+                    if Ui.timer-on: Caps { text: Ui.timer-left; color: Theme.fg; vertical-alignment: center; }
                     if Ui.playing: VerticalLayout { alignment: center; EqBars { playing: Ui.playing; } }
                     if Ui.dnd: Icon { name: "do_not_disturb_on"; size: 14px; color: Theme.dim; }
                     // Le point rouge, toujours là : la signature de la barre.
@@ -1076,7 +1084,7 @@ export component Lock inherits Window {
 
 // Une carte : grise, arrondie, elle arrive à son tour (en diagonale) et s'enfonce un peu au clic.
 component Card inherits Rectangle {
-    in property <int> gx; in property <int> gy; in property <int> w: 1;
+    in property <int> gx; in property <int> gy; in property <int> w: 1; in property <int> h: 1;
     in property <length> cell; in property <length> gap;
     in property <string> app;
     in property <bool> shown;
@@ -1085,7 +1093,7 @@ component Card inherits Rectangle {
     x: gx * (cell + gap) + (1 - min(1, p)) * 0.04 * self.width;
     y: gy * (cell + gap) + 22px * (1 - p);
     width: w * cell + (w - 1) * gap;
-    height: cell;
+    height: h * cell + (h - 1) * gap;
     opacity: clamp(p, 0, 1);
     visible: self.opacity > 0.01;
     border-radius: 28px;
@@ -1119,39 +1127,134 @@ component QuickToggle {
     }
 }
 
+// Une petite pastille cliquable (minuteur, profil d'énergie).
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 26px;
+    width: max(36px, t.preferred-width + 20px);
+    border-radius: 13px;
+    background: root.on ? Theme.fg : cta.has-hover ? #2c2c30 : #232326;
+    animate background { duration: Theme.fast; }
+    t := Caps { text: root.text; color: root.on ? Theme.bg : Theme.fg; horizontal-alignment: center; vertical-alignment: center; }
+    cta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Un bouton rond de carte : icône seule, plein quand il est actif.
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Theme.fg;
+    in property <bool> on;
+    callback clicked();
+    width: 40px; height: 40px; border-radius: self.height / 2;
+    background: root.on ? Theme.fg : rta.has-hover ? #2c2c30 : #232326;
+    animate background { duration: Theme.fast; }
+    Icon { name: root.icon; size: 18px; fill: root.on; color: root.on ? Theme.bg : root.tint; }
+    rta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Une tuile d'action : icône et nom, pleine quand elle est active.
+component ActionTile inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <color> tint: Theme.fg;
+    in property <bool> on;
+    callback clicked();
+    border-radius: 18px;
+    background: root.on ? root.tint : ata.pressed ? #34343a : ata.has-hover ? #2c2c30 : #232326;
+    animate background { duration: Theme.fast; }
+    VerticalLayout {
+        alignment: center; spacing: 4px;
+        Icon { name: root.icon; size: 20px; fill: root.on; color: root.on ? Theme.bg : root.tint; }
+        Caps { text: root.label; font-size: 8px; horizontal-alignment: center; color: root.on ? Theme.bg : Theme.dim; }
+    }
+    ata := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Une ligne de réseau ou d'appareil : rond plein quand on y est connecté.
+component LinkRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> sub;
+    in property <string> trailing;
+    in property <bool> on;
+    callback clicked();
+    height: 42px;
+    border-radius: 14px;
+    background: lta.has-hover ? #232326 : transparent;
+    HorizontalLayout {
+        padding-left: 6px; padding-right: 10px; spacing: 10px;
+        VerticalLayout { alignment: center;
+            Rectangle {
+                width: 30px; height: 30px; border-radius: 15px;
+                background: root.on ? Theme.fg : #232326;
+                Icon { name: root.icon; size: 16px; fill: root.on; color: root.on ? Theme.bg : Theme.fg; }
+            }
+        }
+        VerticalLayout {
+            alignment: center; spacing: 1px; horizontal-stretch: 1;
+            Text { text: root.label; overflow: elide; font-family: Theme.sans; font-size: 13px; font-weight: root.on ? 600 : 400; color: Theme.fg; }
+            if root.sub != "": Caps { text: root.sub; font-size: 8px; color: root.on ? Theme.red : Theme.dim; }
+        }
+        if root.trailing != "": Icon { name: root.trailing; size: 13px; color: Theme.faint; width: 14px; }
+    }
+    lta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 export component Home inherits Window {
     background: transparent;
     property <length> cell: 150px;
     property <length> gap: 12px;
     property <bool> on: Ui.home-shown;
+    property <string> confirm; // « restart » ou « shutdown » : le second clic le fait
+    property <string> asking;  // le réseau dont on tape le mot de passe
+    property <bool> bt-scan;
 
-    // Horloge
+    // Horloge et minuteur
     Card {
-        gx: 0; gy: 0; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "control";
+        gx: 0; gy: 0; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
         VerticalLayout {
-            padding: 22px; spacing: 14px; alignment: center;
-            HorizontalLayout { alignment: start; DotClock { pitch: 9; } }
-            Caps { text: Ui.long-date; letter-spacing: 2px; }
+            padding: 20px; padding-bottom: 16px; spacing: 10px;
+            HorizontalLayout { alignment: start; DotClock { pitch: 8; } }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout { alignment: center;
+                    Caps { text: Ui.timer-on ? "TIMER · " + Ui.timer-left : Ui.long-date; letter-spacing: 1.5px; color: Ui.timer-on ? Theme.red : Theme.dim; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if !Ui.timer-on: Chip { text: "5"; clicked => { Ui.home-timer(5); } }
+                if !Ui.timer-on: Chip { text: "15"; clicked => { Ui.home-timer(15); } }
+                if !Ui.timer-on: Chip { text: "25"; clicked => { Ui.home-timer(25); } }
+                if Ui.timer-on: Chip { text: "STOP"; on: true; clicked => { Ui.home-timer(0); } }
+            }
         }
+        // La part du minuteur qui reste, en bas de la carte.
+        if Ui.timer-on: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * (1 - Ui.timer-p); background: Theme.red; }
     }
-    // Batterie
+    // Batterie et profil d'énergie
     Card {
-        gx: 2; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "monitor";
+        gx: 2; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "";
         VerticalLayout {
-            padding: 20px; spacing: 10px;
+            padding: 16px; padding-top: 18px; spacing: 8px;
             Caps { text: !Ui.laptop ? "POWER" : Ui.on-battery ? "BATTERY" : "CHARGING"; }
             Rectangle { vertical-stretch: 1; }
-            DotText { text: Ui.laptop ? round(Ui.battery * 100) + "%" : "AC"; font-size: 44px;
+            DotText { text: Ui.laptop ? round(Ui.battery * 100) + "%" : "AC"; font-size: 34px;
                 color: Ui.laptop && Ui.on-battery && Ui.battery < 0.2 ? Theme.red : Theme.fg; }
-            DotBar { value: Ui.laptop ? Ui.battery : 1; size: 6px; gap: 4px;
-                on: Ui.laptop && Ui.on-battery && Ui.battery < 0.2 ? Theme.red : Theme.fg; }
+            HorizontalLayout {
+                spacing: 6px; alignment: start;
+                RoundButton { width: 34px; height: 34px; icon: "energy_savings_leaf"; on: Ui.profile == "power-saver"; clicked => { Ui.home-profile("power-saver"); } }
+                RoundButton { width: 34px; height: 34px; icon: "balance"; on: Ui.profile == "balanced"; clicked => { Ui.home-profile("balanced"); } }
+                RoundButton { width: 34px; height: 34px; icon: "bolt"; on: Ui.profile == "performance"; clicked => { Ui.home-profile("performance"); } }
+            }
         }
     }
     // Système
     Card {
         gx: 3; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "monitor";
         VerticalLayout {
-            padding: 20px; spacing: 8px;
+            padding: 18px; spacing: 8px;
             Caps { text: "SYSTEM"; }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout { Caps { text: "CPU"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.cpu * 100) + "%"; color: Ui.cpu > 0.9 ? Theme.red : Theme.fg; } }
@@ -1161,17 +1264,77 @@ export component Home inherits Window {
             DotBar { value: Ui.mem; size: 5px; gap: 3px; on: Ui.mem > 0.9 ? Theme.red : Theme.fg; }
         }
     }
+    // Wi-Fi : les réseaux, d'un clic.
+    Card {
+        gx: 4; gy: 0; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        VerticalLayout {
+            padding: 12px; padding-top: 14px; spacing: 4px;
+            HorizontalLayout {
+                padding-left: 8px; spacing: 8px;
+                VerticalLayout { alignment: center; horizontal-stretch: 1; Caps { text: "WI-FI"; color: Theme.fg; } }
+                Chip { text: Ui.wifi-on ? "ON" : "OFF"; on: Ui.wifi-on; clicked => { Ui.toggle-wifi(); } }
+            }
+            Rectangle { height: 2px; }
+            if !Ui.wifi-on: VerticalLayout { alignment: center; vertical-stretch: 1;
+                Icon { name: "wifi_off"; size: 34px; color: Theme.faint; }
+            }
+            if Ui.wifi-on: Flickable {
+                vertical-stretch: 1;
+                viewport-height: nets.preferred-height;
+                nets := VerticalLayout {
+                    width: parent.width;
+                    spacing: 1px;
+                    for n in Ui.networks: VerticalLayout {
+                        spacing: 2px;
+                        LinkRow {
+                            icon: n.strength > 0.66 ? "wifi" : n.strength > 0.33 ? "wifi_2_bar" : "wifi_1_bar";
+                            label: n.name;
+                            sub: n.connected ? "CONNECTED" : n.busy ? "CONNECTING…" : n.known ? "SAVED" : "";
+                            trailing: n.secure && !n.known ? "lock" : "";
+                            on: n.connected;
+                            clicked => {
+                                if (n.connected || n.known || !n.secure) { Ui.wifi-click(n.name); }
+                                else { root.asking = root.asking == n.name ? "" : n.name; }
+                            }
+                        }
+                        if root.asking == n.name: Rectangle {
+                            height: 36px; border-radius: 18px; background: #232326;
+                            psk := TextInput {
+                                x: 14px; width: parent.width - 28px; vertical-alignment: center;
+                                input-type: password;
+                                font-family: Theme.mono; font-size: 13px; color: Theme.fg;
+                                init => { self.focus(); }
+                                accepted => { Ui.wifi-psk(n.name, self.text); self.text = ""; root.asking = ""; }
+                                Caps { visible: psk.text == ""; text: "PASSWORD · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Capture
+    Card {
+        gx: 6; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        VerticalLayout {
+            padding: 10px; padding-top: 14px; spacing: 6px;
+            HorizontalLayout { padding-left: 6px; Caps { text: Ui.recording ? "RECORDING" : "CAPTURE"; color: Ui.recording ? Theme.red : Theme.dim; } }
+            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+                ActionTile { icon: "crop"; label: "AREA"; clicked => { Ui.home-shot("region"); } }
+                ActionTile { icon: "fullscreen"; label: "SCREEN"; clicked => { Ui.home-shot("screen"); } }
+            }
+            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+                ActionTile { icon: "select_window"; label: "WINDOW"; clicked => { Ui.home-shot("window"); } }
+                ActionTile { icon: Ui.recording ? "stop" : "videocam"; label: Ui.recording ? "STOP" : "RECORD"; tint: Theme.red; on: Ui.recording; clicked => { Ui.home-shot("record"); } }
+            }
+        }
+    }
     // Réglages rapides : de vrais boutons.
     Card {
         gx: 0; gy: 1; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
         VerticalLayout {
             padding: 14px; padding-top: 16px; spacing: 6px;
-            HorizontalLayout {
-                padding-left: 6px; padding-right: 6px;
-                Caps { text: "QUICK"; }
-                Rectangle { horizontal-stretch: 1; }
-                Caps { text: Ui.wifi-name != "" ? Ui.wifi-name : "OFFLINE"; overflow: elide; max-width: 170px; }
-            }
+            HorizontalLayout { padding-left: 6px; Caps { text: "QUICK"; } }
             HorizontalLayout {
                 vertical-stretch: 1; spacing: 2px;
                 QuickToggle { icon: Ui.wifi-on ? "wifi" : "wifi_off"; label: "WI-FI"; on: Ui.wifi-on; toggled => { Ui.toggle-wifi(); } }
@@ -1207,6 +1370,29 @@ export component Home inherits Window {
             }
         }
     }
+    // Session : verrouiller, veille ; redémarrer et éteindre demandent un second clic.
+    Card {
+        gx: 6; gy: 1; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        Timer { interval: 3s; running: root.confirm != ""; triggered => { root.confirm = ""; } }
+        VerticalLayout {
+            padding: 10px; padding-top: 14px; spacing: 6px;
+            HorizontalLayout { padding-left: 6px; Caps { text: root.confirm != "" ? "CLICK AGAIN" : "SESSION"; color: root.confirm != "" ? Theme.red : Theme.dim; } }
+            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+                ActionTile { icon: "lock"; label: "LOCK"; clicked => { Ui.power("lock"); } }
+                ActionTile { icon: "bedtime"; label: "SLEEP"; clicked => { Ui.power("sleep"); } }
+            }
+            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+                ActionTile {
+                    icon: "restart_alt"; label: root.confirm == "restart" ? "SURE?" : "RESTART"; tint: Theme.red; on: root.confirm == "restart";
+                    clicked => { if (root.confirm == "restart") { Ui.power("restart"); } else { root.confirm = "restart"; } }
+                }
+                ActionTile {
+                    icon: "power_settings_new"; label: root.confirm == "shutdown" ? "SURE?" : "OFF"; tint: Theme.red; on: root.confirm == "shutdown";
+                    clicked => { if (root.confirm == "shutdown") { Ui.power("shutdown"); } else { root.confirm = "shutdown"; } }
+                }
+            }
+        }
+    }
     // Agenda : on change de jour avec les flèches.
     Card {
         gx: 0; gy: 2; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "agenda";
@@ -1237,11 +1423,11 @@ export component Home inherits Window {
     }
     // Notes : on écrit directement, les dernières s'ouvrent d'un clic.
     Card {
-        gx: 2; gy: 2; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        gx: 2; gy: 2; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
         VerticalLayout {
             padding: 14px; spacing: 2px;
             Rectangle {
-                height: 36px; border-radius: 18px; background: #232326;
+                height: 40px; border-radius: 20px; background: #232326;
                 border-width: 1px; border-color: input.has-focus ? Theme.dim : transparent;
                 HorizontalLayout {
                     padding-left: 14px; padding-right: 8px; spacing: 8px;
@@ -1254,17 +1440,70 @@ export component Home inherits Window {
                     }
                 }
             }
+            Rectangle { height: 6px; }
+            HorizontalLayout { padding-left: 10px; Caps { text: "RECENT"; color: Theme.faint; } }
             for t[i] in Ui.recent-notes: Rectangle {
-                visible: i < 3;
-                height: i < 3 ? 28px : 0;
-                border-radius: 13px;
+                height: 34px;
+                border-radius: 14px;
                 background: nta.has-hover ? #232326 : transparent;
                 HorizontalLayout {
-                    padding-left: 10px; spacing: 8px;
-                    Icon { name: "description"; size: 15px; color: Theme.dim; width: 16px; }
+                    padding-left: 10px; spacing: 10px;
+                    Icon { name: "description"; size: 16px; color: Theme.dim; width: 16px; }
                     Text { text: t; overflow: elide; vertical-alignment: center; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
                 }
                 nta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-note-open(t); } }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+    // Bluetooth : les appareils, d'un clic ; SCAN en cherche de nouveaux.
+    Card {
+        gx: 4; gy: 2; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        VerticalLayout {
+            padding: 12px; padding-top: 14px; spacing: 4px;
+            HorizontalLayout {
+                padding-left: 8px; spacing: 6px;
+                VerticalLayout { alignment: center; horizontal-stretch: 1; Caps { text: "BLUETOOTH"; color: Theme.fg; } }
+                if Ui.bt-on: Chip { text: root.bt-scan ? "SCANNING" : "SCAN"; on: root.bt-scan; clicked => { root.bt-scan = !root.bt-scan; Ui.home-bt-scan(root.bt-scan); } }
+                Chip { text: Ui.bt-on ? "ON" : "OFF"; on: Ui.bt-on; clicked => { Ui.toggle-bt(); } }
+            }
+            Rectangle { height: 2px; }
+            if !Ui.bt-on || !Ui.bt-present: VerticalLayout { alignment: center; vertical-stretch: 1;
+                Icon { name: "bluetooth_disabled"; size: 34px; color: Theme.faint; }
+            }
+            if Ui.bt-on && Ui.bt-present: Flickable {
+                vertical-stretch: 1;
+                viewport-height: devs.preferred-height;
+                devs := VerticalLayout {
+                    width: parent.width;
+                    spacing: 1px;
+                    for d[i] in Ui.devices: LinkRow { icon: d.icon; label: d.name; sub: d.sub; on: d.connected; clicked => { Ui.bt-click(i); } }
+                    if Ui.devices.length == 0: Caps { text: "NO DEVICES · SCAN"; color: Theme.faint; x: 8px; }
+                }
+            }
+        }
+    }
+    // Presse-papiers : un clic recopie.
+    Card {
+        gx: 6; gy: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        VerticalLayout {
+            padding: 12px; padding-top: 18px; spacing: 4px;
+            HorizontalLayout { padding-left: 6px; Caps { text: "CLIPBOARD"; } }
+            Rectangle { height: 4px; }
+            if Ui.home-clips.length == 0: Caps { text: "EMPTY"; color: Theme.faint; x: 6px; }
+            for c[i] in Ui.home-clips: Rectangle {
+                height: 52px;
+                border-radius: 14px;
+                background: cta.pressed ? Theme.fg : cta.has-hover ? #232326 : transparent;
+                animate background { duration: Theme.fast; }
+                Text {
+                    x: 8px; y: 6px; width: parent.width - 16px; height: parent.height - 12px;
+                    text: c.image ? "Image · " + c.text : c.text;
+                    wrap: word-wrap; overflow: elide;
+                    font-family: c.image ? Theme.mono : Theme.sans; font-size: 12px;
+                    color: cta.pressed ? Theme.bg : c.image ? Theme.dim : Theme.fg;
+                }
+                cta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-clip(c.id); } }
             }
             Rectangle { vertical-stretch: 1; }
         }
@@ -1277,30 +1516,6 @@ export component Home inherits Window {
             Slider { icon: "light_mode"; value: Ui.brightness; moved(v) => { Ui.set-brightness(v); } }
             Slider { icon: Ui.muted ? "volume_off" : "volume_up"; value: Ui.muted ? 0 : Ui.volume;
                 moved(v) => { Ui.set-volume(v); } icon-clicked => { Ui.toggle-mute(); } }
-        }
-    }
-    // Le dernier téléchargement
-    Card {
-        gx: 2; gy: 3; cell: root.cell; gap: root.gap; shown: root.on; app: "files";
-        VerticalLayout {
-            padding: 20px; spacing: 6px;
-            Caps { text: "DOWNLOADS"; }
-            Rectangle { vertical-stretch: 1; }
-            Icon { name: "download"; size: 30px; horizontal-alignment: left; color: Theme.fg; }
-            Text { text: Ui.download != "" ? Ui.download : "Empty"; overflow: elide; font-family: Theme.sans; font-size: 13px; color: Theme.fg; }
-            Caps { text: Ui.download-when; }
-        }
-    }
-    // Toutes les applis
-    Card {
-        gx: 3; gy: 3; cell: root.cell; gap: root.gap; shown: root.on; app: "launcher";
-        VerticalLayout {
-            padding: 20px; spacing: 6px;
-            Caps { text: "APPS"; }
-            Rectangle { vertical-stretch: 1; }
-            Icon { name: "apps"; size: 34px; horizontal-alignment: left; color: Theme.fg; }
-            Text { text: "All apps"; font-family: Theme.sans; font-size: 13px; color: Theme.fg; }
-            Caps { text: "SUPER + SPACE"; }
         }
     }
 }

@@ -139,7 +139,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
                 namespace: "dot-home",
                 layer: Layer::Bottom,
                 anchor: Anchor::empty(),
-                size: (640, 640),
+                size: (1122, 636),
                 exclusive: 0,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
@@ -150,6 +150,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
         hui.on_home_open(|id| match id.as_str() {
             "launcher" => open("launcher", ""),
             "control" => open("control", ""),
+            "power" => open("power", ""),
             app => { crate::apps::open(app); }
         });
         crate::svc::wire(&hui);
@@ -244,6 +245,7 @@ fn command(args: &[&str]) -> String {
         ["island", "clipboard"] => toggle("clipboard", ""),
         ["island", "close"] => close(),
         ["lock", "lock"] => crate::lock::lock(),
+        ["home", "timer", m] => crate::svc::home::timer(m.parse().unwrap_or(0)),
         ["overview", "toggle"] => crate::overview::toggle(),
         ["overview", "open"] => crate::overview::show(),
         ["overview", "close"] => crate::overview::hide(-1),
@@ -279,4 +281,5 @@ pub fn home(name: &str, shown: bool) {
     }
     let any = with(|s| s.screens.iter().any(|s| s.home.global::<Ui>().get_home_shown()));
     crate::svc::home::sampling(any);
+    crate::svc::home_shown(any);
 }

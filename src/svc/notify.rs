@@ -182,8 +182,12 @@ pub fn start() {
     std::thread::spawn(|| {
         let conn = zbus::blocking::connection::Builder::session()
             .and_then(|b| b.serve_at(PATH, Server))
-            .and_then(|b| b.name(IFACE))
-            .and_then(|b| b.build());
+            .and_then(|b| b.build())
+            // En file d'attente : si une autre instance prend le nom puis meurt, il nous revient.
+            .and_then(|c| {
+                use zbus::fdo::RequestNameFlags as F;
+                c.request_name_with_flags(IFACE, F::ReplaceExisting | F::AllowReplacement).map(|_| c)
+            });
         match conn {
             Ok(c) => {
                 let _ = CONN.set(c);

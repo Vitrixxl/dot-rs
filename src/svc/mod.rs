@@ -114,10 +114,35 @@ pub fn opened(mode: &str, page: &str) {
         "clipboard" => clip::load(),
         _ => {}
     }
-    network::scanning(mode == "control" && (page == "wifi" || page == "main"));
-    bluetooth::scanning(mode == "control" && (page == "bluetooth" || page == "main"), page == "bluetooth");
+    VIEW.with(|v| *v.borrow_mut() = (mode.to_string(), page.to_string()));
+    rescan();
     audio::detailed(mode == "control" && page == "sound");
     tray::opened(mode, page);
+}
+
+thread_local! {
+    static VIEW: std::cell::RefCell<(String, String)> = const { std::cell::RefCell::new((String::new(), String::new())) };
+    static HOME: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) }; // accueil montré, recherche Bluetooth
+}
+
+/// Wi-Fi et Bluetooth relus tant que le centre ou l'accueil les montre.
+// ponytail: un scan Wi-Fi toutes les 8 s tant que l'accueil est là ; l'espacer si la batterie s'en ressent.
+fn rescan() {
+    let (mode, page) = VIEW.with(|v| v.borrow().clone());
+    let (home, discover) = HOME.with(|h| h.get());
+    let control = mode == "control";
+    network::scanning(home || control && (page == "wifi" || page == "main"));
+    bluetooth::scanning(home || control && (page == "bluetooth" || page == "main"), control && page == "bluetooth" || home && discover);
+}
+
+pub fn home_shown(on: bool) {
+    HOME.with(|h| h.set((on, on && h.get().1)));
+    rescan();
+}
+
+pub fn home_discover(on: bool) {
+    HOME.with(|h| h.set((h.get().0, on)));
+    rescan();
 }
 
 pub fn command(args: &[&str]) -> Option<String> {

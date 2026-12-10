@@ -46,16 +46,31 @@ pub fn locked() -> bool {
 }
 
 /// À chaque tour de boucle : verrouiller ou déverrouiller si on l'a demandé.
+/// Tant qu'on est verrouillé, ce fichier existe : si dotsh meurt ou redémarre pendant ce temps, le
+/// suivant reverrouille aussitôt, au lieu de laisser l'écran « lockscreen app died » de Hyprland.
+fn marker() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into())).join(format!("dot-locked-{}", std::env::var("WAYLAND_DISPLAY").unwrap_or_default()))
+}
+
+/// Au démarrage : on reprend le verrou laissé par l'instance d'avant.
+pub fn resume() {
+    if marker().exists() {
+        lock();
+    }
+}
+
 pub fn poll(st: &mut State, qh: &QueueHandle<State>) {
     match WANT.with(|w| w.take()) {
         Some(true) if !locked() && st.lock.is_none() => {
             st.start_lock(qh);
             // Les écrans tout de suite : Hyprland n'annonce « verrouillé » qu'après les avoir affichés.
             if st.lock.is_some() {
+                let _ = std::fs::write(marker(), b"");
                 screens(st);
             }
         }
         Some(false) => {
+            let _ = std::fs::remove_file(marker());
             st.end_lock();
             SCREENS.with(|s| s.borrow_mut().clear());
             BUFFER.with(|b| b.borrow_mut().clear());

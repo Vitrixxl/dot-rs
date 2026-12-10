@@ -52,7 +52,7 @@ pub fn refresh() {
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path().file_stem()?.to_string_lossy().into_owned())))
                 .collect();
             recent.sort_by(|a, b| b.0.cmp(&a.0));
-            let recent: Vec<String> = recent.into_iter().take(3).map(|r| r.1).collect();
+            let recent: Vec<String> = recent.into_iter().take(6).map(|r| r.1).collect();
             let dl = newest(&home().join("Downloads"), None)
                 .map(|(p, t)| (p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), ago(t)))
                 .unwrap_or_default();
@@ -68,6 +68,63 @@ pub fn refresh() {
     );
     sample();
     push_day();
+    clips();
+}
+
+/// Les quatre derniers éléments du presse-papiers.
+fn clips() {
+    background(|| crate::svc::output(&["cliphist", "list"]).unwrap_or_default(), |text| {
+        let clips: Vec<crate::Clip> = text.lines().filter_map(|l| {
+            let (id, body) = l.split_once('\t')?;
+            let img = body.strip_prefix("[[ binary data ").and_then(|b| b.strip_suffix(" ]]"));
+            Some(crate::Clip { id: id.into(), text: img.unwrap_or(body).split_whitespace().collect::<Vec<_>>().join(" ").into(), image: img.is_some() })
+        }).take(4).collect();
+        each(|u| u.set_home_clips(crate::shell::model(clips.clone())));
+    });
+}
+
+thread_local! {
+    static TIMER_END: std::cell::Cell<Option<(std::time::Instant, u64)>> = const { std::cell::Cell::new(None) }; // fin, durée (s)
+    static TICKER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+}
+
+fn timer_push() {
+    let (on, left, p) = match TIMER_END.with(|t| t.get()) {
+        Some((end, total)) => {
+            let left = end.saturating_duration_since(std::time::Instant::now()).as_secs();
+            (true, format!("{}:{:02}", left / 60, left % 60), 1.0 - left as f32 / total as f32)
+        }
+        None => (false, String::new(), 0.0),
+    };
+    each(|u| {
+        u.set_timer_on(on);
+        u.set_timer_left(left.as_str().into());
+        u.set_timer_p(p);
+    });
+}
+
+/// Le minuteur : `minutes` = 0 l'arrête. À la fin, une notification et une sonnerie.
+pub fn timer(minutes: i32) {
+    TICKER.with(|t| *t.borrow_mut() = None);
+    if minutes <= 0 {
+        TIMER_END.with(|t| t.set(None));
+        return timer_push();
+    }
+    let total = minutes as u64 * 60;
+    TIMER_END.with(|t| t.set(Some((std::time::Instant::now() + std::time::Duration::from_secs(total), total))));
+    timer_push();
+    let tick = slint::Timer::default();
+    tick.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
+        let done = TIMER_END.with(|t| t.get()).is_none_or(|(end, _)| std::time::Instant::now() >= end);
+        if done {
+            TIMER_END.with(|t| t.set(None));
+            crate::svc::spawn(&["notify-send", "-a", "Timer", "-i", "alarm", "Time's up", &format!("{minutes} min timer finished")]);
+            crate::svc::spawn(&["pw-play", "/usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"]);
+            TICKER.with(|t| *t.borrow_mut() = None);
+        }
+        timer_push();
+    });
+    TICKER.with(|t| *t.borrow_mut() = Some(tick));
 }
 
 fn sample() {
@@ -116,6 +173,16 @@ fn push_day() {
 }
 
 pub fn wire(ui: &crate::Ui) {
+    ui.on_home_timer(timer);
+    // L'identifiant vient de cliphist : des chiffres seulement, il passe dans une ligne de commande.
+    ui.on_home_clip(|id| {
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+            crate::svc::sh(&format!("cliphist decode {id} | wl-copy"));
+        }
+    });
+    ui.on_home_shot(|mode| crate::shot::take(&mode, false));
+    ui.on_home_profile(|p| crate::svc::power::set_profile(&p));
+    ui.on_home_bt_scan(crate::svc::home_discover);
     ui.on_home_day_shift(|d| {
         DAY.with(|c| c.set((c.get() + d as i64).clamp(-30, 365)));
         push_day();
