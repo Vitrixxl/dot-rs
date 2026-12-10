@@ -7,6 +7,8 @@ use slint::ComponentHandle;
 use crate::platform::{Role, with_role};
 
 pub mod hello;
+pub mod notes;
+pub mod vim;
 
 thread_local! {
     /// Les fenêtres ouvertes, par nom : les garder en vie, et ne pas en ouvrir deux.
@@ -15,7 +17,7 @@ thread_local! {
 
 /// Ouvre la fenêtre `name`, ou va dessus si elle l'est déjà. Faux si le nom est inconnu.
 pub fn open(name: &str) -> bool {
-    let known: &[&'static str] = &["hello"];
+    let known: &[&'static str] = &["hello", "notes"];
     let Some(&name) = known.iter().find(|n| **n == name) else { return false };
     if OPEN.with(|o| o.borrow().iter().any(|(n, _)| *n == name)) {
         crate::hypr::dispatch(&format!("hl.dsp.focus({{ window = \"title:^{}$\" }})", title(name)));
@@ -23,6 +25,7 @@ pub fn open(name: &str) -> bool {
     }
     let handle: Box<dyn std::any::Any> = match name {
         "hello" => Box::new(hello::open()),
+        "notes" => Box::new(notes::open()),
         _ => return false,
     };
     OPEN.with(|o| o.borrow_mut().push((name, handle)));

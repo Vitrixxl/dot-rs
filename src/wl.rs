@@ -309,12 +309,15 @@ impl State {
                 continue;
             }
             let (w, h) = s.physical();
-            if s.buffer.as_ref().is_none_or(|b| b.height() != h as i32 || b.stride() != w as i32 * 4) {
+            // Taille changée, ou le compositeur garde encore l'ancien (wlroots le garde jusqu'au suivant) :
+            // un tampon neuf, redessiné en entier.
+            let pool = &mut self.pool;
+            if s.buffer.as_ref().is_none_or(|b| b.height() != h as i32 || b.stride() != w as i32 * 4 || b.canvas(pool).is_none()) {
                 s.buffer = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888).ok().map(|b| b.0);
                 s.win.renderer.set_repaint_buffer_type(slint::platform::software_renderer::RepaintBufferType::NewBuffer);
             }
             let Some(buf) = s.buffer.as_mut() else { continue };
-            let Some(canvas) = buf.canvas(&mut self.pool) else { continue }; // encore chez le compositeur
+            let Some(canvas) = buf.canvas(&mut self.pool) else { continue };
             s.win.dirty.set(false);
             let px: &mut [Px] = unsafe { std::slice::from_raw_parts_mut(canvas.as_mut_ptr() as *mut Px, (w * h) as usize) };
             let region = s.win.renderer.render(px, w as usize);
