@@ -94,6 +94,10 @@ pub struct State {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer_on: Option<wl_surface::WlSurface>,
     keyboard_on: Option<wl_surface::WlSurface>,
+    // La répétition des touches, faite ici : celle de sctk peut retirer son minuteur pendant que calloop
+    // en retire déjà un (« RefCell already borrowed », plantage du 2026-12-10).
+    repeat_info: (u32, u32), // délai (ms), touches par seconde
+    repeat: Option<(u32, smithay_client_toolkit::reexports::calloop::RegistrationToken)>,
     pub wallpapers: Vec<crate::wallpaper::Wallpaper>,
     loop_handle: LoopHandle<'static, State>,
     pub exit: bool,
@@ -143,6 +147,8 @@ pub fn run() -> Result<()> {
         keyboard: None,
         pointer_on: None,
         keyboard_on: None,
+        repeat_info: (600, 25),
+        repeat: None,
         wallpapers: Vec::new(),
         loop_handle: handle.clone(),
         exit: false,
@@ -519,17 +525,7 @@ impl SeatHandler for State {
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Keyboard && self.keyboard.is_none() {
-            let lh = self.loop_handle.clone();
-            self.keyboard = self
-                .seat
-                .get_keyboard_with_repeat(
-                    qh,
-                    &seat,
-                    None,
-                    lh,
-                    Box::new(|st: &mut State, _kb, ev: KeyEvent| st.key(ev, true, true)),
-                )
-                .ok();
+            self.keyboard = self.seat.get_keyboard(qh, &seat, None).ok();
         }
         if cap == Capability::Pointer && self.pointer.is_none() {
             let p = self.seat.get_pointer(qh, &seat).ok();
@@ -541,6 +537,7 @@ impl SeatHandler for State {
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Keyboard {
+            self.stop_repeat();
             if let Some(k) = self.keyboard.take() {
                 k.release();
             }
@@ -612,15 +609,38 @@ impl KeyboardHandler for State {
             s.win.window().dispatch_event(WindowEvent::WindowActiveChanged(false));
         }
         self.keyboard_on = None;
+        self.stop_repeat();
     }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
-        self.key(ev, true, false);
+        self.stop_repeat();
+        self.key(ev.clone(), true, false);
+        let (delay, rate) = self.repeat_info;
+        if rate == 0 || ev.keysym.is_modifier_key() {
+            return;
+        }
+        let code = ev.raw_code;
+        let gap = std::time::Duration::from_millis(1000 / rate as u64);
+        // Le minuteur ne garde que la touche : le retirer ne déclenche rien d'autre.
+        let timer = smithay_client_toolkit::reexports::calloop::timer::Timer::from_duration(std::time::Duration::from_millis(delay as u64));
+        if let Ok(t) = self.loop_handle.insert_source(timer, move |_, _, st: &mut State| {
+            st.key(ev.clone(), true, true);
+            smithay_client_toolkit::reexports::calloop::timer::TimeoutAction::ToDuration(gap)
+        }) {
+            self.repeat = Some((code, t));
+        }
     }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
-        self.key(ev, true, true);
-    }
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, ev: KeyEvent) {
+        if self.repeat.is_some_and(|r| r.0 == ev.raw_code) {
+            self.stop_repeat();
+        }
         self.key(ev, false, false);
+    }
+    fn update_repeat_info(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, info: smithay_client_toolkit::seat::keyboard::RepeatInfo) {
+        self.repeat_info = match info {
+            smithay_client_toolkit::seat::keyboard::RepeatInfo::Repeat { rate, delay } => (delay, rate.get()),
+            smithay_client_toolkit::seat::keyboard::RepeatInfo::Disable => (0, 0),
+        };
     }
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
         // Gardés pour que Ctrl+C donne « c » plutôt qu'un caractère de contrôle.
@@ -633,6 +653,11 @@ thread_local! {
 }
 
 impl State {
+    fn stop_repeat(&mut self) {
+        if let Some((_, t)) = self.repeat.take() {
+            self.loop_handle.remove(t);
+        }
+    }
     fn key(&mut self, ev: KeyEvent, down: bool, repeat: bool) {
         let Some(on) = self.keyboard_on.clone() else { return };
         let Some(s) = self.surf(&on) else { return };
