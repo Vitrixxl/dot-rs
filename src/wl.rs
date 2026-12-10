@@ -58,7 +58,9 @@ struct Surf {
     logical: (u32, u32),
     configured: bool,
     frame_pending: bool,
-    buffer: Option<Buffer>,
+    /// Deux tampons en alternance : le compositeur peut garder l'un pendant qu'on dessine dans l'autre.
+    buffers: [Option<Buffer>; 2],
+    back: usize,
 }
 
 impl Surf {
@@ -283,7 +285,8 @@ impl State {
             logical,
             configured: false,
             frame_pending: false,
-            buffer: None,
+            buffers: [None, None],
+            back: 0,
         });
     }
 
@@ -309,20 +312,27 @@ impl State {
                 continue;
             }
             let (w, h) = s.physical();
-            if s.buffer.as_ref().is_none_or(|b| b.height() != h as i32 || b.stride() != w as i32 * 4) {
-                s.buffer = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888).ok().map(|b| b.0);
-                s.win.renderer.set_repaint_buffer_type(slint::platform::software_renderer::RepaintBufferType::NewBuffer);
+            let slot = &mut s.buffers[s.back];
+            let mut fresh = slot.as_ref().is_none_or(|b| b.height() != h as i32 || b.stride() != w as i32 * 4);
+            // Encore chez le compositeur : un tampon neuf plutôt que d'attendre en tournant à vide.
+            if !fresh && slot.as_mut().is_some_and(|b| b.canvas(&mut self.pool).is_none()) {
+                fresh = true;
             }
-            let Some(buf) = s.buffer.as_mut() else { continue };
-            let Some(canvas) = buf.canvas(&mut self.pool) else { continue }; // encore chez le compositeur
+            if fresh {
+                *slot = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888).ok().map(|b| b.0);
+            }
+            let Some(buf) = slot.as_mut() else { continue };
+            let Some(canvas) = buf.canvas(&mut self.pool) else { continue };
             s.win.dirty.set(false);
+            use slint::platform::software_renderer::RepaintBufferType;
+            s.win.renderer.set_repaint_buffer_type(if fresh { RepaintBufferType::NewBuffer } else { RepaintBufferType::SwappedBuffers });
             let px: &mut [Px] = unsafe { std::slice::from_raw_parts_mut(canvas.as_mut_ptr() as *mut Px, (w * h) as usize) };
             let region = s.win.renderer.render(px, w as usize);
-            s.win.renderer.set_repaint_buffer_type(slint::platform::software_renderer::RepaintBufferType::ReusedBuffer);
             for (o, sz) in region.iter() {
                 s.surface.damage_buffer(o.x, o.y, sz.width as i32, sz.height as i32);
             }
             let _ = buf.attach_to(&s.surface);
+            s.back ^= 1;
             if let Some(v) = &s.viewport {
                 v.set_destination(s.logical.0 as i32, s.logical.1 as i32);
             } else {
@@ -390,7 +400,7 @@ impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, State> for Frac {
             if let Some(s) = st.surfs.iter_mut().find(|s| &s.surface.id() == id) {
                 if s.scale120 != scale {
                     s.scale120 = scale;
-                    s.buffer = None;
+                    s.buffers = [None, None];
                     s.resized();
                 }
             }
@@ -410,7 +420,7 @@ impl CompositorHandler for State {
         }
         if let Some(s) = self.surf(surface) {
             s.scale120 = factor as u32 * 120;
-            s.buffer = None;
+            s.buffers = [None, None];
             s.resized();
         }
     }
