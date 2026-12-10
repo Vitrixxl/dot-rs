@@ -118,7 +118,6 @@ export global Ui {
     // Minuteur (aussi dans l'îlot), presse-papiers, téléchargements, applis, capture
     in property <bool> timer-on; in property <string> timer-left; in property <float> timer-p;
     callback home-timer(int); // minutes, 0 = arrêter
-    in property <[Clip]> home-clips; callback home-clip(string);
     callback home-shot(string);
     callback home-profile(string);
     callback home-bt-scan(bool);
@@ -218,6 +217,46 @@ component Tile inherits Rectangle {
 }
 
 // Curseur épais : remplissage blanc, glisser ou molette.
+// Un curseur debout : rempli depuis le bas, l'icône en bas, la valeur en haut.
+component VSlider inherits Rectangle {
+    in property <float> value;
+    in property <string> icon;
+    callback moved(float);
+    callback icon-clicked();
+    border-radius: 24px;
+    background: #232326;
+    clip: true;
+    Rectangle {
+        x: 0; width: root.width;
+        height: max(root.width, root.value * root.height);
+        y: root.height - self.height;
+        border-radius: 24px;
+        background: Theme.fg;
+        animate height { duration: vdrag.pressed ? 0 : Theme.fast; }
+    }
+    vdrag := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.moved(clamp(1 - self.mouse-y / self.height, 0, 1)); }
+        }
+        moved => { if (self.pressed) { root.moved(clamp(1 - self.mouse-y / self.height, 0, 1)); } }
+        scroll-event(e) => {
+            root.moved(clamp(root.value + (e.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+            return accept;
+        }
+    }
+    Caps {
+        y: 16px; width: root.width; horizontal-alignment: center;
+        text: round(root.value * 100);
+        color: root.value > 0.86 ? Theme.bg : Theme.dim;
+    }
+    Icon {
+        y: root.height - root.width / 2 - self.height / 2; width: root.width; height: 24px;
+        name: root.icon; size: 22px; fill: true; color: root.value > 0.1 ? Theme.bg : Theme.fg;
+        TouchArea { clicked => { root.icon-clicked(); } }
+    }
+}
+
 component Slider inherits Rectangle {
     in property <float> value;
     in property <string> icon;
@@ -1154,10 +1193,10 @@ component RoundButton inherits Rectangle {
     rta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-// Une tuile d'action : icône et nom, pleine quand elle est active.
+// Une tuile d'action : une icône, pleine quand elle est active.
 component ActionTile inherits Rectangle {
     in property <string> icon;
-    in property <string> label;
+    horizontal-stretch: 1;
     in property <color> tint: Theme.fg;
     in property <bool> on;
     callback clicked();
@@ -1166,8 +1205,7 @@ component ActionTile inherits Rectangle {
     animate background { duration: Theme.fast; }
     VerticalLayout {
         alignment: center; spacing: 4px;
-        Icon { name: root.icon; size: 20px; fill: root.on; color: root.on ? Theme.bg : root.tint; }
-        Caps { text: root.label; font-size: 8px; horizontal-alignment: center; color: root.on ? Theme.bg : Theme.dim; }
+        Icon { name: root.icon; size: 22px; fill: root.on; color: root.on ? Theme.bg : root.tint; }
     }
     ata := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -1320,12 +1358,12 @@ export component Home inherits Window {
             padding: 10px; padding-top: 14px; spacing: 6px;
             HorizontalLayout { padding-left: 6px; Caps { text: Ui.recording ? "RECORDING" : "CAPTURE"; color: Ui.recording ? Theme.red : Theme.dim; } }
             HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile { icon: "crop"; label: "AREA"; clicked => { Ui.home-shot("region"); } }
-                ActionTile { icon: "fullscreen"; label: "SCREEN"; clicked => { Ui.home-shot("screen"); } }
+                ActionTile { icon: "crop"; clicked => { Ui.home-shot("region"); } }
+                ActionTile { icon: "fullscreen"; clicked => { Ui.home-shot("screen"); } }
             }
             HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile { icon: "select_window"; label: "WINDOW"; clicked => { Ui.home-shot("window"); } }
-                ActionTile { icon: Ui.recording ? "stop" : "videocam"; label: Ui.recording ? "STOP" : "RECORD"; tint: Theme.red; on: Ui.recording; clicked => { Ui.home-shot("record"); } }
+                ActionTile { icon: "select_window"; clicked => { Ui.home-shot("window"); } }
+                ActionTile { icon: Ui.recording ? "stop" : "videocam"; tint: Theme.red; on: Ui.recording; clicked => { Ui.home-shot("record"); } }
             }
         }
     }
@@ -1378,16 +1416,16 @@ export component Home inherits Window {
             padding: 10px; padding-top: 14px; spacing: 6px;
             HorizontalLayout { padding-left: 6px; Caps { text: root.confirm != "" ? "CLICK AGAIN" : "SESSION"; color: root.confirm != "" ? Theme.red : Theme.dim; } }
             HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile { icon: "lock"; label: "LOCK"; clicked => { Ui.power("lock"); } }
-                ActionTile { icon: "bedtime"; label: "SLEEP"; clicked => { Ui.power("sleep"); } }
+                ActionTile { icon: "lock"; clicked => { Ui.power("lock"); } }
+                ActionTile { icon: "bedtime"; clicked => { Ui.power("sleep"); } }
             }
             HorizontalLayout { spacing: 6px; vertical-stretch: 1;
                 ActionTile {
-                    icon: "restart_alt"; label: root.confirm == "restart" ? "SURE?" : "RESTART"; tint: Theme.red; on: root.confirm == "restart";
+                    icon: "restart_alt"; tint: Theme.red; on: root.confirm == "restart";
                     clicked => { if (root.confirm == "restart") { Ui.power("restart"); } else { root.confirm = "restart"; } }
                 }
                 ActionTile {
-                    icon: "power_settings_new"; label: root.confirm == "shutdown" ? "SURE?" : "OFF"; tint: Theme.red; on: root.confirm == "shutdown";
+                    icon: "power_settings_new"; tint: Theme.red; on: root.confirm == "shutdown";
                     clicked => { if (root.confirm == "shutdown") { Ui.power("shutdown"); } else { root.confirm = "shutdown"; } }
                 }
             }
@@ -1395,7 +1433,7 @@ export component Home inherits Window {
     }
     // Agenda : on change de jour avec les flèches.
     Card {
-        gx: 0; gy: 2; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "agenda";
+        gx: 0; gy: 2; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "agenda";
         VerticalLayout {
             padding: 16px; padding-left: 20px; spacing: 6px;
             HorizontalLayout {
@@ -1411,13 +1449,13 @@ export component Home inherits Window {
             }
             for e[i] in Ui.home-events: HorizontalLayout {
                 spacing: 10px;
-                visible: i < 3;
-                height: i < 3 ? 22px : 0;
+                visible: i < 8;
+                height: i < 8 ? 28px : 0;
                 if e.has-color: VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: e.color; } }
                 Caps { width: 92px; text: e.when; color: e.current ? Theme.red : Theme.dim; }
                 Text { text: e.title; overflow: elide; vertical-alignment: center; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
             }
-            if Ui.home-events.length > 3: Caps { text: "+" + (Ui.home-events.length - 3) + " MORE"; color: Theme.faint; }
+            if Ui.home-events.length > 8: Caps { text: "+" + (Ui.home-events.length - 8) + " MORE"; color: Theme.faint; }
             Rectangle { vertical-stretch: 1; }
         }
     }
@@ -1483,38 +1521,13 @@ export component Home inherits Window {
             }
         }
     }
-    // Presse-papiers : un clic recopie.
+    // Son et luminosité : deux grands curseurs debout
     Card {
         gx: 6; gy: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 12px; padding-top: 18px; spacing: 4px;
-            HorizontalLayout { padding-left: 6px; Caps { text: "CLIPBOARD"; } }
-            Rectangle { height: 4px; }
-            if Ui.home-clips.length == 0: Caps { text: "EMPTY"; color: Theme.faint; x: 6px; }
-            for c[i] in Ui.home-clips: Rectangle {
-                height: 52px;
-                border-radius: 14px;
-                background: cta.pressed ? Theme.fg : cta.has-hover ? #232326 : transparent;
-                animate background { duration: Theme.fast; }
-                Text {
-                    x: 8px; y: 6px; width: parent.width - 16px; height: parent.height - 12px;
-                    text: c.image ? "Image · " + c.text : c.text;
-                    wrap: word-wrap; overflow: elide;
-                    font-family: c.image ? Theme.mono : Theme.sans; font-size: 12px;
-                    color: cta.pressed ? Theme.bg : c.image ? Theme.dim : Theme.fg;
-                }
-                cta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-clip(c.id); } }
-            }
-            Rectangle { vertical-stretch: 1; }
-        }
-    }
-    // Son et luminosité
-    Card {
-        gx: 0; gy: 3; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 16px; spacing: 10px; alignment: center;
-            Slider { icon: "light_mode"; value: Ui.brightness; moved(v) => { Ui.set-brightness(v); } }
-            Slider { icon: Ui.muted ? "volume_off" : "volume_up"; value: Ui.muted ? 0 : Ui.volume;
+        HorizontalLayout {
+            padding: 14px; spacing: 10px;
+            VSlider { icon: "light_mode"; value: Ui.brightness; moved(v) => { Ui.set-brightness(v); } }
+            VSlider { icon: Ui.muted ? "volume_off" : "volume_up"; value: Ui.muted ? 0 : Ui.volume;
                 moved(v) => { Ui.set-volume(v); } icon-clicked => { Ui.toggle-mute(); } }
         }
     }

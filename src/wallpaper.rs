@@ -18,8 +18,31 @@ const DOT: f32 = 2.8; // rayon
 const REACH: f32 = 180.0; // portée de la lumière
 const PUSH: f32 = 9.0; // de combien le curseur écarte les points les plus proches
 const BASE: f32 = 66.0; // gris des points (#424246)
+// L'accueil écarte les points autour de ses cartes, sur un ressort, et lance une onde en arrivant.
+const FIELD_PUSH: f32 = 12.0; // écart au bord des cartes
+const FIELD_REACH: f32 = 110.0; // jusqu'où les points sentent les cartes
+const WAVE_SPEED: f32 = 1300.0; // points logiques par seconde
+const WAVE_LIFE: f32 = 1.1; // secondes
+
+thread_local! {
+    static HOME: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(Default::default());
+}
+
+/// L'accueil apparaît (ou part) sur cette sortie : le fond réagit.
+pub fn home(output: &str, shown: bool) {
+    let changed = HOME.with(|h| if shown { h.borrow_mut().insert(output.to_string()) } else { h.borrow_mut().remove(output) });
+    if changed {
+        crate::platform::wake();
+    }
+}
 
 pub struct Wallpaper {
+    name: String,
+    field: f32, // 0 : pas d'accueil, 1 : les cartes sont là (dépasse un peu, c'est un ressort)
+    speed: f32,
+    wave: Option<f32>, // depuis combien de temps l'onde court
+    shown_for: f32,    // depuis combien de temps l'accueil est là
+    cover: f32,        // 1 : les points sous les cartes sont éteints (une fois les cartes posées)
     layer: LayerSurface,
     viewport: Option<wp_viewport::WpViewport>,
     _fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
@@ -41,7 +64,7 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub fn new(st: &mut State, qh: &QueueHandle<State>, output: &wl_output::WlOutput) -> Option<Self> {
+    pub fn new(st: &mut State, qh: &QueueHandle<State>, output: &wl_output::WlOutput, name: String) -> Option<Self> {
         let surface = st.compositor().create_surface(qh);
         let viewport = st.viewporter().map(|v| v.get_viewport(&surface, qh, crate::wl::NoEvents));
         let fractional = crate::wl::fractional_for(st, &surface, qh);
@@ -51,6 +74,12 @@ impl Wallpaper {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         Some(Wallpaper {
+            name,
+            field: 0.0,
+            speed: 0.0,
+            wave: None,
+            shown_for: 0.0,
+            cover: 0.0,
             layer,
             viewport,
             _fractional: fractional,
@@ -162,12 +191,32 @@ impl Wallpaper {
         (self.glow - self.target).abs() > 0.004
     }
 
+    fn field_target(&self) -> f32 {
+        if HOME.with(|h| h.borrow().contains(&self.name)) { 1.0 } else { 0.0 }
+    }
+
+    fn field_moving(&self) -> bool {
+        let t = self.field_target();
+        self.wave.is_some() || (self.cover - t).abs() > 0.002 || (self.field - self.field_target()).abs() > 0.002 || self.speed.abs() > 0.002
+    }
+
+    /// Le rectangle des cartes, en pixels : centré sous la barre de l'îlot.
+    fn cards(&self) -> [f32; 4] {
+        let k = self.k();
+        let (cw, ch) = (crate::shell::HOME_SIZE.0 as f32, crate::shell::HOME_SIZE.1 as f32);
+        let top = crate::shell::BAR as f32;
+        let x = ((self.logical.0 as f32 - cw) / 2.0).floor();
+        let y = top + ((self.logical.1 as f32 - top - ch) / 2.0).floor();
+        [x * k, y * k, (x + cw) * k, (y + ch) * k]
+    }
+
     pub fn draw(&mut self, pool: &mut SlotPool, qh: &QueueHandle<State>) {
         if !self.configured || self.frame_pending || self.size.0 == 0 {
             return;
         }
         let animating = self.animating();
-        if !self.full && !self.moved && !animating {
+        let field_moving = self.field_moving();
+        if !self.full && !self.moved && !animating && !field_moving {
             self.last = std::time::Instant::now();
             return;
         }
@@ -178,12 +227,47 @@ impl Wallpaper {
             let step = dt / 0.3;
             self.glow = if self.target > self.glow { (self.glow + step).min(self.target) } else { (self.glow - step).max(self.target) };
         }
+        if field_moving {
+            let target = self.field_target();
+            if target > 0.5 && self.field < 0.05 && self.speed.abs() < 0.01 {
+                self.wave = Some(0.0); // les cartes arrivent : l'onde part
+            }
+            // Ressort amorti à 50 % : un petit dépassement, puis ça se pose.
+            for _ in 0..4 {
+                let h = dt / 4.0;
+                let a = 140.0 * (target - self.field) - 12.0 * self.speed;
+                self.speed += a * h;
+                self.field += self.speed * h;
+            }
+            if (self.field - target).abs() < 0.002 && self.speed.abs() < 0.002 {
+                self.field = target;
+                self.speed = 0.0;
+            }
+            self.wave = self.wave.map(|t| t + dt).filter(|t| *t < WAVE_LIFE);
+            // Les cartes arrivent l'une après l'autre (≈ 0,6 s) : on n'éteint le dessous qu'ensuite.
+            if target > 0.5 {
+                self.shown_for += dt;
+                if self.shown_for > 0.55 {
+                    self.cover = (self.cover + dt / 0.25).min(1.0);
+                }
+            } else {
+                self.shown_for = 0.0;
+                self.cover = self.cover.min(self.field.max(0.0));
+                if self.cover < 0.01 {
+                    self.cover = 0.0;
+                }
+            }
+            if target < 0.5 {
+                self.wave = None;
+            }
+        }
         let (w, h) = self.size;
         if self.buffer.is_none() {
             self.buffer = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888).ok().map(|b| b.0);
             self.full = true;
         }
         let k = self.k();
+        let cards = self.cards();
         let Some(buf) = self.buffer.as_mut() else { return };
         let Some(canvas) = buf.canvas(pool) else { return };
         let px: &mut [u32] = unsafe { std::slice::from_raw_parts_mut(canvas.as_mut_ptr() as *mut u32, w * h) };
@@ -197,16 +281,18 @@ impl Wallpaper {
                 ((cy + reach).ceil() as usize).min(h),
             ]
         });
-        let area = if self.full {
+        // Tant que les cartes poussent, tout l'écran bouge.
+        let area = if self.full || field_moving {
             Some([0, 0, w, h])
         } else {
             union(self.lit, lit)
         };
+        let plain = self.full && !field_moving && self.field == 0.0;
         if let Some([x0, y0, x1, y1]) = area {
             let (cx, cy) = self.cursor.unwrap_or((-1e6, -1e6));
             let glow = self.glow;
-            if self.full {
-                // Tout l'écran : l'image fixe des points.
+            if plain {
+                // Tout l'écran, sans accueil : l'image fixe des points.
                 for y in y0..y1 {
                     let row = y * w;
                     for x in x0..x1 {
@@ -215,12 +301,18 @@ impl Wallpaper {
                     }
                 }
             } else {
-                // Autour du curseur : chaque point s'éclaire et s'écarte, selon sa distance.
+                // Point par point : chacun s'éclaire et s'écarte selon le curseur, les cartes et l'onde.
                 for y in y0..y1 {
                     px[y * w + x0..y * w + x1].fill(0xff00_0000);
                 }
                 let (ox, oy, step, r) = self.grid;
-                let push = PUSH * k;
+                let [rx0, ry0, rx1, ry1] = cards;
+                let (rcx, rcy, hw, hh, rr) = ((rx0 + rx1) / 2.0, (ry0 + ry1) / 2.0, (rx1 - rx0) / 2.0, (ry1 - ry0) / 2.0, 28.0 * k);
+                let field = self.field;
+                let cover = self.cover;
+                let (freach, fpush) = (FIELD_REACH * k, FIELD_PUSH * k);
+                let wave = self.wave.map(|t| (t * WAVE_SPEED * k, 1.0 - t / WAVE_LIFE));
+                let push = PUSH * k + fpush * 1.4 + 8.0 * k;
                 let i0 = (((x0 as f32 - ox - r - push) / step).floor().max(0.0)) as i32;
                 let i1 = ((x1 as f32 - ox + r + push) / step).ceil() as i32;
                 let j0 = (((y0 as f32 - oy - r - push) / step).floor().max(0.0)) as i32;
@@ -231,10 +323,38 @@ impl Wallpaper {
                         let (vx, vy) = (bx - cx, by - cy);
                         let dist = (vx * vx + vy * vy).sqrt();
                         let d = dist / reach;
-                        let light = falloff(d) * glow;
-                        let m = if d < 1.0 { push * (1.0 - d).powi(2) * glow / dist.max(1.0) } else { 0.0 };
-                        let (dx, dy) = (bx + vx * m, by + vy * m);
-                        let v = BASE + (242.0 - BASE) * light;
+                        let mut light = falloff(d) * glow;
+                        let m = if d < 1.0 { PUSH * k * (1.0 - d).powi(2) * glow / dist.max(1.0) } else { 0.0 };
+                        let (mut dx, mut dy) = (bx + vx * m, by + vy * m);
+                        let mut alpha = 1.0;
+                        if field > 0.0 || wave.is_some() {
+                            // Distance au rectangle arrondi des cartes (négative dedans) et sens pour en sortir.
+                            let (px_, py_) = (bx - rcx, by - rcy);
+                            let (qx, qy) = (px_.abs() - hw + rr, py_.abs() - hh + rr);
+                            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                            let sd = outside + qx.max(qy).min(0.0) - rr;
+                            let (mut nx, mut ny) = if outside > 0.0 {
+                                (px_.signum() * qx.max(0.0) / outside, py_.signum() * qy.max(0.0) / outside)
+                            } else if qx > qy { (px_.signum(), 0.0) } else { (0.0, py_.signum()) };
+                            if nx == 0.0 && ny == 0.0 { ny = -1.0; nx = 0.0; }
+                            let mut f = if sd < 0.0 { 1.0 } else if sd < freach { (1.0 - sd / freach).powi(2) } else { 0.0 };
+                            f *= fpush * field;
+                            if let Some((front, life)) = wave {
+                                // L'onde : un anneau qui part du bord des cartes, pousse et éclaire en passant.
+                                let e = (-((sd - front) / (70.0 * k)).powi(2)).exp() * life.max(0.0);
+                                f += 8.0 * k * e;
+                                light = (light + 0.55 * e).min(1.0);
+                            }
+                            dx += nx * f;
+                            dy += ny * f;
+                            if sd < 0.0 {
+                                alpha = (1.0 - cover).clamp(0.0, 1.0); // sous les cartes : effacés une fois posées
+                            }
+                        }
+                        if alpha <= 0.0 {
+                            continue;
+                        }
+                        let v = (BASE + (242.0 - BASE) * light) * alpha;
                         circle(px, w, [x0, y0, x1, y1], dx, dy, r, v);
                     }
                 }

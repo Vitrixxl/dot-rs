@@ -108,6 +108,10 @@ pub fn start(st: &mut State, handle: &LoopHandle<'static, State>, qh: &QueueHand
     crate::svc::start();
 }
 
+/// La barre de l'îlot (réservée en haut) et la taille de l'accueil : le fond en a besoin pour pousser ses points.
+pub const BAR: i32 = 40;
+pub const HOME_SIZE: (u32, u32) = (1122, 636);
+
 pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
     if STANDALONE_APP.with(|a| a.borrow().is_some()) {
         return;
@@ -116,7 +120,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
         if !wanted(&name) || with(|s| s.screens.iter().any(|s| s.name == name)) {
             continue;
         }
-        if let Some(wp) = crate::wallpaper::Wallpaper::new(st, qh, &output) {
+        if let Some(wp) = crate::wallpaper::Wallpaper::new(st, qh, &output, name.clone()) {
             st.wallpapers.push(wp);
         }
         let island = with_role(
@@ -125,7 +129,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
                 layer: Layer::Top,
                 anchor: Anchor::TOP,
                 size: (600, 1100),
-                exclusive: 40,
+                exclusive: BAR,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
             },
@@ -139,7 +143,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
                 namespace: "dot-home",
                 layer: Layer::Bottom,
                 anchor: Anchor::empty(),
-                size: (1122, 636),
+                size: HOME_SIZE,
                 exclusive: 0,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
@@ -246,6 +250,7 @@ fn command(args: &[&str]) -> String {
         ["island", "close"] => close(),
         ["lock", "lock"] => crate::lock::lock(),
         ["home", "timer", m] => crate::svc::home::timer(m.parse().unwrap_or(0)),
+        ["home", "show", out, on] => home(out, *on == "true"), // banc d'essai
         ["overview", "toggle"] => crate::overview::toggle(),
         ["overview", "open"] => crate::overview::show(),
         ["overview", "close"] => crate::overview::hide(-1),
@@ -264,6 +269,7 @@ fn command(args: &[&str]) -> String {
 
 /// Montre ou cache l'accueil d'un écran.
 pub fn home(name: &str, shown: bool) {
+    crate::wallpaper::home(name, shown);
     let h = with(|s| s.screens.iter().find(|s| s.name == name).map(|s| s.home.clone_strong()));
     if let Some(h) = h {
         let ui = h.global::<Ui>();

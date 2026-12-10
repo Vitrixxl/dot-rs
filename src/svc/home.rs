@@ -68,19 +68,6 @@ pub fn refresh() {
     );
     sample();
     push_day();
-    clips();
-}
-
-/// Les quatre derniers éléments du presse-papiers.
-fn clips() {
-    background(|| crate::svc::output(&["cliphist", "list"]).unwrap_or_default(), |text| {
-        let clips: Vec<crate::Clip> = text.lines().filter_map(|l| {
-            let (id, body) = l.split_once('\t')?;
-            let img = body.strip_prefix("[[ binary data ").and_then(|b| b.strip_suffix(" ]]"));
-            Some(crate::Clip { id: id.into(), text: img.unwrap_or(body).split_whitespace().collect::<Vec<_>>().join(" ").into(), image: img.is_some() })
-        }).take(4).collect();
-        each(|u| u.set_home_clips(crate::shell::model(clips.clone())));
-    });
 }
 
 thread_local! {
@@ -174,12 +161,6 @@ fn push_day() {
 
 pub fn wire(ui: &crate::Ui) {
     ui.on_home_timer(timer);
-    // L'identifiant vient de cliphist : des chiffres seulement, il passe dans une ligne de commande.
-    ui.on_home_clip(|id| {
-        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
-            crate::svc::sh(&format!("cliphist decode {id} | wl-copy"));
-        }
-    });
     ui.on_home_shot(|mode| crate::shot::take(&mode, false));
     ui.on_home_profile(|p| crate::svc::power::set_profile(&p));
     ui.on_home_bt_scan(crate::svc::home_discover);
