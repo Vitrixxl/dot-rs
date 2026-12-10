@@ -26,6 +26,61 @@ struct Note {
     actions: Vec<(String, String)>, // id, libellé
     entry: String,
     resident: bool,
+    icon_name: String, // pour retrouver l'icône après un redémarrage
+}
+
+/// Ce qu'on garde d'une notification d'un démarrage à l'autre (sans images ni actions : l'appli a pu partir).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    id: u32,
+    app: String,
+    summary: String,
+    body: String,
+    critical: bool,
+    entry: String,
+    icon: String,
+}
+
+fn history() -> std::path::PathBuf {
+    crate::shell::state_dir().join("notifications.json")
+}
+
+/// L'historique sur disque, réécrit à chaque changement (c'est petit).
+fn save() {
+    let saved: Vec<Saved> = NOTES.with(|ns| ns.borrow().iter().take(100).map(|n| Saved {
+        id: n.id, app: n.app.clone(), summary: n.summary.clone(), body: n.body.clone(),
+        critical: n.critical, entry: n.entry.clone(), icon: n.icon_name.clone(),
+    }).collect());
+    if let Ok(b) = serde_json::to_vec(&saved) {
+        let tmp = history().with_extension("tmp");
+        if std::fs::write(&tmp, b).is_ok() {
+            let _ = std::fs::rename(tmp, history());
+        }
+    }
+}
+
+thread_local! {
+    static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// L'historique est lu avant tout le reste (un îlot peut demander les notifications avant le démarrage
+/// du serveur) : sinon on enregistrerait une liste vide par-dessus.
+fn loaded() {
+    if !LOADED.with(|l| l.replace(true)) {
+        load();
+    }
+}
+
+fn load() {
+    let saved: Vec<Saved> = std::fs::read(history()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let max = saved.iter().map(|s| s.id).max().unwrap_or(0);
+    NEXT.fetch_max(max + 1, Ordering::SeqCst);
+    let notes = saved.into_iter().map(|s| Note {
+        icon: icons::find(&s.icon).and_then(|f| icons::load(&f, 44)),
+        id: s.id, app: s.app, summary: s.summary, body: s.body, image: None, critical: s.critical,
+        actions: Vec::new(), entry: s.entry, resident: false, icon_name: s.icon,
+    }).collect();
+    NOTES.with(|ns| *ns.borrow_mut() = notes);
 }
 
 thread_local! {
@@ -55,6 +110,8 @@ impl Server {
         let icon = if image.is_some() { None } else {
             icons::find(&app_icon).or_else(|| icons::find(&entry)).or_else(|| icons::find(&app_name.to_lowercase())).and_then(|f| icons::load(&f, 44))
         };
+        let icon_name = [app_icon.as_str(), entry.as_str(), &app_name.to_lowercase()].into_iter()
+            .find(|n| icons::find(n).is_some()).unwrap_or("").to_string();
         let note = Note {
             id,
             app: app_name.to_uppercase(),
@@ -64,6 +121,7 @@ impl Server {
             icon,
             critical: urgency == 2,
             actions: actions.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0].clone(), c[1].clone())).collect(),
+            icon_name,
             entry,
             resident,
         };
@@ -120,6 +178,7 @@ fn plain(s: &str) -> String {
 }
 
 pub fn start() {
+    loaded();
     std::thread::spawn(|| {
         let conn = zbus::blocking::connection::Builder::session()
             .and_then(|b| b.serve_at(PATH, Server))
@@ -201,6 +260,8 @@ fn view(n: &Note) -> Notif {
 }
 
 pub fn push() {
+    loaded();
+    save();
     let notes: Vec<Notif> = NOTES.with(|ns| ns.borrow().iter().map(view).collect());
     let popup = POPUP.with(|p| *p.borrow()).and_then(|id| notes.iter().find(|n| n.id == id as i32).cloned());
     each(|u| {
