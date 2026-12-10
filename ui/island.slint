@@ -1,0 +1,894 @@
+// L'îlot : une seule pilule qui se déforme pour tout montrer (barre, OSD, notification,
+// lanceur, centre de contrôle, alimentation, presse-papiers).
+import { Theme, Icon, Caps, Mono, DotText, IconButton, DotBar } from "common.slint";
+
+export struct Ws { id: int, active: bool, urgent: bool }
+export struct DotSlot { c: float, r: float, on: bool }
+export struct Notif { id: int, app: string, summary: string, body: string, image: image, has-image: bool, icon: image, has-icon: bool, critical: bool, actions: [string], action-ids: [string] }
+export struct Event { when: string, title: string, place: string, color: color, has-color: bool, current: bool }
+export struct TrayItem { icon: image, title: string }
+export struct Net { name: string, strength: float, connected: bool, known: bool, secure: bool, busy: bool }
+export struct Dev { name: string, icon: string, sub: string, connected: bool }
+export struct Node { id: int, label: string, icon: string, current: bool }
+export struct Stream { id: int, name: string, volume: float, muted: bool }
+export struct App { name: string, sub: string, icon: image, gray: image, has-icon: bool }
+export struct Clip { id: string, text: string, image: bool }
+export struct QrDot { x: int, y: int, eye: bool }
+
+// Tout l'état que le Rust tient à jour, et ce qu'on lui demande.
+export global Ui {
+    // Ce que l'îlot montre : "" | launcher | control | power | clipboard, et la page du centre.
+    in-out property <string> mode;
+    in-out property <string> page: "main";
+    in property <bool> here; // le panneau est ouvert sur cet écran
+    in property <bool> focused; // cet écran a le focus (OSD, notifications)
+
+    // Barre
+    in property <[Ws]> workspaces;
+    in property <[DotSlot]> d0; in property <[DotSlot]> d1; in property <[DotSlot]> d2; in property <[DotSlot]> d3;
+    in property <string> date; // « WED 10 DECEMBER »
+    in property <bool> recording;
+    in property <bool> phone;
+    in property <bool> dnd;
+    in property <bool> playing;
+    in property <bool> laptop;
+    in property <float> battery; // 0..1
+    in property <bool> on-battery;
+
+    // OSD
+    in property <string> osd-kind; // volume | brightness
+    in property <float> osd-value;
+    in property <bool> osd-shown;
+    in property <bool> osd-muted;
+
+    // Notifications
+    in property <[Notif]> notifications; // la plus récente d'abord
+    in property <Notif> popup;
+    in property <bool> popup-shown;
+    in-out property <bool> popup-held;
+
+    // Centre de contrôle
+    in property <[Event]> agenda;
+    in property <bool> wifi-on; in property <bool> wifi-device; in property <string> wifi-name;
+    in property <bool> bt-on; in property <bool> bt-present; in property <string> bt-sub;
+    in property <bool> night;
+    in property <string> profile: "balanced"; // power-saver | balanced | performance
+    in property <bool> mic-muted;
+    in property <float> brightness;
+    in property <float> volume;
+    in property <bool> muted;
+    in property <bool> has-player; in property <string> track; in property <string> artist;
+    in property <image> art; in property <bool> has-art;
+    in property <[TrayItem]> tray;
+    in property <[Net]> networks;
+    in property <string> sharing;
+    in property <[QrDot]> qr; in property <int> qr-size; in property <bool> share-failed;
+    in property <[Dev]> devices;
+    in property <[Node]> sinks; in property <[Node]> sources; in property <[Stream]> streams;
+
+    // Lanceur, presse-papiers
+    in property <[App]> apps;
+    in property <[Clip]> clips;
+    in property <bool> clips-loading;
+
+    callback close();
+    callback open(string, string); // vue, page
+    callback hypr-workspace(int);
+    callback open-app(string); // packages | monitor | notes | files
+    callback toggle-wifi(); callback toggle-bt(); callback toggle-dnd(); callback toggle-night(); callback cycle-profile(); callback toggle-mic();
+    callback set-brightness(float); callback set-volume(float); callback toggle-mute();
+    callback media(string); // previous | toggle | next
+    callback tray-click(int, bool); // index, clic droit
+    callback clear-notifications(); callback activate(int); callback dismiss(int); callback invoke(int, string);
+    callback wifi-click(string); callback wifi-psk(string, string); callback share(string);
+    callback bt-click(int); callback sink(int); callback source(int); callback stream-volume(int, float); callback stream-mute(int);
+    callback search(string); callback launch(int);
+    callback clip-search(string); callback clip-pick(int); callback clip-delete(int);
+    callback power(string); // lock | sleep | logout | restart | shutdown
+    callback pill(length, length, length, length); // la zone qui prend la souris
+}
+
+// ── Petites pièces ──────────────────────────────────────────────────────────
+
+// L'heure en points : chaque point glisse vers sa place quand un chiffre change.
+component DotClock {
+    in property <float> pitch: 17;
+    in property <float> to-pitch: pitch;
+    in property <float> grow: 0;
+    property <float> dpr: 1px / 1phx;
+    // Calé sur les pixels de l'écran ; très petit, l'arrondi se verrait.
+    function px(p: float) -> float {
+        return max(2.5, p * dpr) < 3 ? max(2.5, p * dpr) : round(max(2.5, p * dpr));
+    }
+    property <float> from-px: px(pitch);
+    property <float> to-px: px(to-pitch);
+    property <length> step: (from-px + (to-px - from-px) * grow) * 1phx;
+    property <length> dot: (min(ceil(from-px) - 1, round(from-px * 0.84)) + (min(ceil(to-px) - 1, round(to-px * 0.84)) - min(ceil(from-px) - 1, round(from-px * 0.84))) * grow) * 1phx;
+    property <length> round-r: from-px < 5 && grow < 0.5 ? 0 : dot / 2;
+    width: 26 * step + dot;
+    height: 6 * step + dot;
+
+    for digit[i] in [Ui.d0, Ui.d1, Ui.d2, Ui.d3]: Rectangle {
+        x: [0, 6, 16, 22][i] * root.step;
+        for s[j] in digit: Rectangle {
+            property <float> c: s.c;
+            property <float> r: s.r;
+            property <float> k: s.on ? 1 : 0;
+            animate c, r, k { duration: 720ms; delay: j * 14ms; easing: cubic-bezier(0.6, 0, 0.1, 1); }
+            // Sur les pixels de l'écran : sinon l'anticrénelage rend les petits points gris.
+            x: round((c * root.step + root.dot * (1 - k) / 2) / 1phx) * 1phx;
+            y: round((r * root.step + root.dot * (1 - k) / 2) / 1phx) * 1phx;
+            width: root.dot * k;
+            height: root.dot * k;
+            border-radius: root.round-r * k;
+            background: Theme.fg;
+        }
+    }
+    for y in [2, 4]: Rectangle {
+        x: round(13 * root.step / 1phx) * 1phx; y: round(y * root.step / 1phx) * 1phx;
+        width: root.dot; height: root.dot; border-radius: root.round-r;
+        background: Theme.fg;
+    }
+}
+
+// Trois points qui dansent pendant la lecture.
+component EqBars {
+    in property <bool> playing;
+    width: 13px; height: 12px;
+    for i in 3: Rectangle {
+        x: i * 5px;
+        property <length> h: root.playing ? 12px : 4px;
+        animate h { duration: [520ms, 680ms, 590ms][i]; easing: ease-in-out; iteration-count: -1; direction: alternate; }
+        y: (12px - h) / 2;
+        width: 3px; height: h; border-radius: 1.5px;
+        background: Theme.fg;
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> sub;
+    in property <bool> on;
+    in property <bool> more;
+    callback toggled();
+    callback opened();
+    height: 62px;
+    border-radius: 31px;
+    background: on ? Theme.fg : ta.has-hover ? Theme.card-hi : Theme.card;
+    animate background { duration: Theme.med; }
+    ta := TouchArea { clicked => { root.toggled(); } }
+    HorizontalLayout {
+        padding-left: 18px; padding-right: root.more ? 6px : 16px; spacing: 8px;
+        Icon { name: root.icon; size: 20px; fill: root.on; color: root.on ? Theme.bg : Theme.fg; width: 22px; }
+        VerticalLayout {
+            alignment: center; spacing: 0;
+            Text { text: root.label; overflow: elide; font-family: Theme.sans; font-size: 13px; font-weight: 500; color: root.on ? Theme.bg : Theme.fg; }
+            Caps { text: root.sub; overflow: elide; font-size: 9px; color: root.on ? #5a5a5e : Theme.dim; }
+        }
+        if root.more: Rectangle {
+            width: 50px; height: 50px; y: 6px;
+            border-radius: 25px;
+            background: mta.has-hover ? (root.on ? #d8d8d8 : Theme.line) : transparent;
+            Icon { name: "chevron_right"; size: 26px; color: root.on ? Theme.bg : Theme.dim; }
+            mta := TouchArea { clicked => { root.opened(); } }
+        }
+    }
+}
+
+// Curseur épais : remplissage blanc, glisser ou molette.
+component Slider inherits Rectangle {
+    in property <float> value;
+    in property <string> icon;
+    in property <bool> has-more;
+    callback moved(float);
+    callback icon-clicked();
+    callback more();
+    height: 46px;
+    border-radius: self.height / 2;
+    background: Theme.card;
+    clip: true;
+    Rectangle {
+        x: 0; y: 0;
+        width: max(root.height, root.value * root.width);
+        height: root.height;
+        border-radius: root.height / 2;
+        background: Theme.fg;
+        animate width { duration: drag.pressed ? 0 : Theme.fast; }
+    }
+    drag := TouchArea {
+        width: root.width - (root.has-more ? root.height : 0px);
+        x: 0;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.moved(clamp(self.mouse-x / self.width, 0, 1)); }
+        }
+        moved => { if (self.pressed) { root.moved(clamp(self.mouse-x / self.width, 0, 1)); } }
+        scroll-event(e) => {
+            root.moved(clamp(root.value + (e.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+            return accept;
+        }
+    }
+    Icon {
+        x: (root.height - self.width) / 2; width: 22px;
+        name: root.icon; size: 19px; fill: true; color: Theme.bg;
+        TouchArea { clicked => { root.icon-clicked(); } }
+    }
+    Caps {
+        x: root.width - (root.has-more ? root.height + 2px : 18px) - self.width;
+        text: round(root.value * 100);
+        color: root.value > 0.88 ? Theme.bg : Theme.dim;
+    }
+    if root.has-more: IconButton {
+        x: root.width - self.width - 5px; y: 5px;
+        size: root.height - 10px; icon: "chevron_right"; tint: Theme.dim;
+        clicked => { root.more(); }
+    }
+}
+
+// Ligne de liste : icône, nom, état.
+component ListRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> sub;
+    in property <string> trailing;
+    in property <string> action;
+    in property <bool> highlight;
+    callback clicked();
+    callback acted();
+    height: 52px;
+    border-radius: 18px;
+    background: ta.has-hover ? Theme.card : transparent;
+    animate background { duration: Theme.fast; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: root.action != "" ? 52px : 14px; spacing: 12px;
+        Rectangle {
+            width: 32px; height: 32px; y: 10px;
+            border-radius: 16px;
+            background: root.highlight ? Theme.fg : Theme.card;
+            Icon { name: root.icon; size: 17px; fill: root.highlight; color: root.highlight ? Theme.bg : Theme.fg; }
+        }
+        VerticalLayout {
+            alignment: center; spacing: 1px;
+            Text { text: root.label; overflow: elide; font-family: Theme.sans; font-size: 13px; font-weight: root.highlight ? 600 : 400; color: Theme.fg; }
+            if root.sub != "": Caps { text: root.sub; font-size: 9px; color: root.highlight ? Theme.red : Theme.dim; }
+        }
+        if root.trailing != "" && root.action == "": Icon { name: root.trailing; size: 14px; color: Theme.faint; }
+    }
+    if root.action != "": IconButton {
+        x: root.width - self.width - 6px; y: (root.height - self.height) / 2;
+        icon: root.action; size: 40px; tint: Theme.dim;
+        clicked => { root.acted(); }
+    }
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    callback switched();
+    width: 46px; height: 26px; border-radius: 13px;
+    background: on ? Theme.fg : Theme.card;
+    animate background { duration: Theme.fast; }
+    Rectangle {
+        width: 18px; height: 18px; border-radius: 9px; y: 4px;
+        x: root.on ? parent.width - self.width - 4px : 4px;
+        background: root.on ? Theme.bg : Theme.dim;
+        animate x { duration: Theme.med; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+    }
+    TouchArea { clicked => { root.switched(); } }
+}
+
+component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> switch-on;
+    in property <bool> has-switch: true;
+    in property <string> back: "main";
+    callback switched();
+    spacing: 8px;
+    padding-bottom: 8px;
+    IconButton { icon: "arrow_back"; size: 36px; clicked => { Ui.page = root.back; } }
+    DotText { text: root.title; font-size: 28px; horizontal-stretch: 1; }
+    if root.has-switch: VerticalLayout { alignment: center; Switch { on: root.switch-on; switched => { root.switched(); } } }
+}
+
+export component NotifCard inherits HorizontalLayout {
+    in property <Notif> n;
+    in property <int> lines: 3;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 38px; height: 38px; border-radius: 12px; background: Theme.card; clip: true;
+            if n.has-image: Image { width: 100%; height: 100%; source: root.n.image; image-fit: cover; }
+            if !n.has-image && n.has-icon: Image { width: 22px; height: 22px; source: root.n.icon; }
+            if !n.has-image && !n.has-icon: Icon { name: "notifications"; size: 20px; }
+        }
+    }
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        HorizontalLayout {
+            spacing: 6px;
+            Caps { text: root.n.app; }
+            if root.n.critical: VerticalLayout { alignment: center; Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: Theme.red; } }
+            Rectangle { horizontal-stretch: 1; }
+            Icon {
+                name: "close"; size: 14px; color: xta.has-hover ? Theme.fg : Theme.faint;
+                xta := TouchArea { clicked => { Ui.dismiss(root.n.id); } }
+            }
+        }
+        Text { text: root.n.summary; overflow: elide; font-family: Theme.sans; font-size: 14px; font-weight: 500; color: Theme.fg; }
+        if root.n.body != "": Text {
+            text: root.n.body; wrap: word-wrap; overflow: elide;
+            max-height: root.lines * 16px;
+            font-family: Theme.sans; font-size: 12px; color: Theme.dim;
+        }
+        if root.n.actions.length > 0: HorizontalLayout {
+            padding-top: 6px; spacing: 6px; alignment: start;
+            for a[i] in root.n.actions: Rectangle {
+                height: 26px; border-radius: 13px;
+                background: ata.has-hover ? Theme.fg : Theme.card;
+                HorizontalLayout { padding-left: 12px; padding-right: 12px; Caps { text: a; color: ata.has-hover ? Theme.bg : Theme.fg; } }
+                ata := TouchArea { clicked => { Ui.invoke(root.n.id, root.n.action-ids[i]); } }
+            }
+        }
+    }
+}
+
+// ── Les vues ────────────────────────────────────────────────────────────────
+
+component OsdView {
+    width: 300px; height: 38px;
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 16px; spacing: 12px;
+        Icon {
+            width: 20px; size: 18px;
+            name: Ui.osd-kind == "brightness" ? "light_mode" : Ui.osd-muted || Ui.osd-value == 0 ? "volume_off" : Ui.osd-value < 0.5 ? "volume_down" : "volume_up";
+        }
+        VerticalLayout { alignment: center; horizontal-stretch: 1; DotBar { value: Ui.osd-muted ? 0 : Ui.osd-value; } }
+        DotText { width: 30px; horizontal-alignment: right; text: round((Ui.osd-muted ? 0 : Ui.osd-value) * 100); font-size: 17px; }
+    }
+}
+
+component NotifView {
+    width: 420px;
+    height: max(72px, card.preferred-height + 28px);
+    ta := TouchArea {
+        clicked => { Ui.activate(Ui.popup.id); }
+        changed has-hover => { Ui.popup-held = self.has-hover; }
+    }
+    card := NotifCard { x: 14px; y: 14px; width: parent.width - 28px; n: Ui.popup; }
+}
+
+component PowerView inherits FocusScope {
+    property <[{icon: string, label: string, id: string, confirm: bool}]> actions: [
+        { icon: "lock", label: "LOCK", id: "lock", confirm: false },
+        { icon: "bedtime", label: "SLEEP", id: "sleep", confirm: false },
+        { icon: "logout", label: "LOG OUT", id: "logout", confirm: true },
+        { icon: "restart_alt", label: "RESTART", id: "restart", confirm: true },
+        { icon: "power_settings_new", label: "SHUT DOWN", id: "shutdown", confirm: true },
+    ];
+    in-out property <int> sel: 0;
+    property <int> armed: -1;
+    width: 5 * 64px + 4 * 14px + 40px;
+    height: 150px;
+    function fire(i: int) {
+        if (actions[i].confirm && armed != i) { armed = i; return; }
+        Ui.close();
+        Ui.power(actions[i].id);
+    }
+    key-pressed(e) => {
+        if (e.text == Key.LeftArrow) { sel = Math.mod(sel + 4, 5); armed = -1; return accept; }
+        if (e.text == Key.RightArrow) { sel = Math.mod(sel + 1, 5); armed = -1; return accept; }
+        if (e.text == Key.Return) { fire(sel); return accept; }
+        reject
+    }
+    HorizontalLayout {
+        alignment: center; spacing: 14px; padding-bottom: 12px;
+        for a[i] in root.actions: VerticalLayout {
+            alignment: center; spacing: 12px;
+            Rectangle {
+                width: 64px; height: 64px; border-radius: 32px;
+                background: root.armed == i ? Theme.red : root.sel == i ? Theme.fg : Theme.card;
+                animate background { duration: Theme.med; }
+                Icon { name: a.icon; size: 26px; fill: root.sel == i; color: root.sel == i && root.armed != i ? Theme.bg : Theme.fg; }
+                TouchArea {
+                    changed has-hover => { if (self.has-hover) { root.sel = i; root.armed = root.armed == i ? i : -1; } }
+                    clicked => { root.fire(i); }
+                }
+            }
+            Caps {
+                width: 72px; horizontal-alignment: center;
+                text: root.armed == i ? "AGAIN" : a.label;
+                color: root.armed == i ? Theme.red : root.sel == i ? Theme.fg : Theme.dim;
+            }
+        }
+    }
+}
+
+// Une liste à chercher : le lanceur et le presse-papiers.
+component SearchView inherits FocusScope {
+    in property <string> icon;
+    in property <string> hint;
+    in property <int> count;
+    in property <length> row-height;
+    in property <length> max-list: 1000px;
+    in property <string> empty;
+    in-out property <int> sel: 0;
+    in-out property <string> query;
+    callback changed-query(string);
+    callback picked(int);
+    callback deleted(int);
+    public function start() { input.text = ""; root.query = ""; root.sel = 0; input.focus(); }
+    width: 560px;
+    height: 60px + (count > 0 ? min(count * (row-height + 2px), max-list) + 14px : empty != "" ? 40px : 0px);
+    function move(d: int) { if (count > 0) { sel = Math.mod(sel + d + count, count); } }
+    HorizontalLayout {
+        x: 22px; y: 0; height: 60px; width: root.width - 44px; spacing: 12px;
+        Icon { name: root.icon; size: 20px; color: Theme.dim; width: 22px; }
+        input := TextInput {
+            vertical-alignment: center;
+            font-family: Theme.sans; font-size: 17px; color: Theme.fg;
+            selection-background-color: Theme.red;
+            horizontal-stretch: 1;
+            edited => { root.query = self.text; root.sel = 0; root.changed-query(self.text); }
+            key-pressed(e) => {
+                if (e.text == Key.DownArrow || e.text == Key.Tab || (e.modifiers.control && e.text == "n")) { root.move(1); return accept; }
+                if (e.text == Key.UpArrow || e.text == Key.Backtab || (e.modifiers.control && e.text == "p")) { root.move(-1); return accept; }
+                if (e.text == Key.Return) { root.picked(root.sel); return accept; }
+                if (e.text == Key.Delete && self.text == "" ) { root.deleted(root.sel); return accept; }
+                reject
+            }
+            Caps { visible: input.text == ""; text: root.hint; font-size: 12px; color: Theme.faint; x: 0; height: parent.height; }
+        }
+    }
+    if root.count == 0 && root.empty != "": Caps { y: 60px; x: (root.width - self.width) / 2; text: root.empty; color: Theme.faint; }
+    @children
+}
+
+component LauncherView inherits SearchView {
+    icon: "search"; hint: "SEARCH APPS"; count: Ui.apps.length; row-height: 50px;
+    changed-query(q) => { Ui.search(q); }
+    picked(i) => { if (i < Ui.apps.length) { Ui.launch(i); } }
+    for a[i] in Ui.apps: Rectangle {
+        x: 8px; y: 60px + i * 52px; width: root.width - 16px; height: 50px;
+        border-radius: 18px;
+        background: root.sel == i ? Theme.card : transparent;
+        animate background { duration: Theme.fast; }
+        if a.has-icon: Image { x: 14px; y: 11px; width: 28px; height: 28px; source: root.sel == i ? a.icon : a.gray; }
+        if !a.has-icon: DotText { x: 14px; width: 28px; horizontal-alignment: center; text: a.name; font-size: 26px; color: root.sel == i ? Theme.red : Theme.dim; overflow: clip; }
+        VerticalLayout {
+            x: 56px; width: parent.width - 72px; alignment: center; spacing: 1px;
+            Text { text: a.name; overflow: elide; font-family: Theme.sans; font-size: 14px; font-weight: 500; color: root.sel == i ? Theme.fg : #cfcfd2; }
+            if a.sub != "": Caps { text: a.sub; overflow: elide; font-size: 9px; color: Theme.faint; }
+        }
+        if root.sel == i: Rectangle { x: parent.width - 22px; y: 22px; width: 6px; height: 6px; border-radius: 3px; background: Theme.red; }
+        TouchArea {
+            changed has-hover => { if (self.has-hover) { root.sel = i; } }
+            clicked => { Ui.launch(i); }
+        }
+    }
+}
+
+component ClipboardView inherits SearchView {
+    icon: "content_paste"; hint: "SEARCH CLIPBOARD"; count: Ui.clips.length; row-height: 42px; max-list: 420px;
+    empty: Ui.clips-loading ? "" : "NOTHING COPIED YET";
+    changed-query(q) => { Ui.clip-search(q); }
+    picked(i) => { if (i < Ui.clips.length) { Ui.clip-pick(i); } }
+    deleted(i) => { if (i < Ui.clips.length) { Ui.clip-delete(i); } }
+    // La ligne choisie reste visible.
+    changed sel => {
+        if (-flick.content-y > root.sel * 44px) { flick.content-y = -root.sel * 44px; }
+        if (-flick.content-y + flick.height < (root.sel + 1) * 44px) { flick.content-y = flick.height - (root.sel + 1) * 44px; }
+    }
+    flick := Flickable {
+        x: 8px; y: 60px; width: root.width - 16px; height: min(Ui.clips.length * 44px, 420px);
+        content-height: Ui.clips.length * 44px;
+        for c[i] in Ui.clips: Rectangle {
+            y: i * 44px; width: parent.width; height: 42px; border-radius: 16px;
+            background: root.sel == i ? Theme.card : transparent;
+            animate background { duration: Theme.fast; }
+            Icon { x: 14px; name: c.image ? "image" : "notes"; size: 16px; color: root.sel == i ? Theme.fg : Theme.faint; }
+            Text {
+                x: 42px; width: parent.width - 58px; height: parent.height; vertical-alignment: center;
+                text: c.text; overflow: elide;
+                font-family: c.image ? Theme.mono : Theme.sans; font-size: 13px;
+                color: root.sel == i ? Theme.fg : Theme.dim;
+            }
+            TouchArea {
+                changed has-hover => { if (self.has-hover) { root.sel = i; } }
+                clicked => { Ui.clip-pick(i); }
+            }
+        }
+    }
+}
+
+// ── Le centre de contrôle ───────────────────────────────────────────────────
+
+component ControlMain inherits VerticalLayout {
+    spacing: 12px;
+    Rectangle { height: 14px; } // la place des points de la barre
+    HorizontalLayout {
+        spacing: 10px; padding-bottom: 4px;
+        VerticalLayout {
+            spacing: 12px;
+            Rectangle { width: 130px; height: 33px; } // la place de l'heure, que l'îlot y amène
+            Caps { text: Ui.date; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if Ui.laptop: VerticalLayout {
+            alignment: end; spacing: 6px; padding-bottom: 2px;
+            Caps {
+                horizontal-alignment: right;
+                text: (Ui.on-battery ? "" : "CHARGING · ") + round(Ui.battery * 100) + "%";
+                color: Ui.battery < 0.2 && Ui.on-battery ? Theme.red : Theme.fg;
+            }
+            DotBar { width: 94px; value: Ui.battery; on: Ui.battery < 0.2 && Ui.on-battery ? Theme.red : Theme.fg; }
+        }
+        VerticalLayout {
+            alignment: end;
+            HorizontalLayout {
+                IconButton { icon: "package_2"; size: 36px; clicked => { Ui.open-app("packages"); } }
+                IconButton { icon: "monitoring"; size: 36px; clicked => { Ui.open-app("monitor"); } }
+                IconButton { icon: "power_settings_new"; size: 36px; clicked => { Ui.open("power", ""); } }
+            }
+        }
+    }
+
+    if Ui.agenda.length > 0: VerticalLayout {
+        spacing: 8px; padding-bottom: 4px;
+        for e in Ui.agenda: HorizontalLayout {
+            spacing: 12px;
+            Caps { width: 84px; text: e.when; color: e.current ? Theme.red : Theme.dim; }
+            if e.has-color: VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: e.color; } }
+            Text { text: e.title; overflow: elide; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
+            if e.place != "": Caps { text: e.place; overflow: elide; max-width: 110px; }
+        }
+    }
+
+    GridLayout {
+        spacing: 8px;
+        Row {
+            Tile {
+                icon: Ui.wifi-on ? "wifi" : "wifi_off"; label: "Wi-Fi";
+                sub: !Ui.wifi-on ? "OFF" : Ui.wifi-name != "" ? Ui.wifi-name : "NOT CONNECTED";
+                on: Ui.wifi-on; more: true;
+                toggled => { Ui.toggle-wifi(); } opened => { Ui.page = "wifi"; }
+            }
+            Tile {
+                icon: Ui.bt-on ? "bluetooth" : "bluetooth_disabled"; label: "Bluetooth";
+                sub: !Ui.bt-present ? "UNAVAILABLE" : !Ui.bt-on ? "OFF" : Ui.bt-sub;
+                on: Ui.bt-on; more: true;
+                toggled => { Ui.toggle-bt(); } opened => { Ui.page = "bluetooth"; }
+            }
+        }
+        Row {
+            Tile { icon: Ui.dnd ? "do_not_disturb_on" : "notifications"; label: "Do not disturb"; sub: Ui.dnd ? "ON" : "OFF"; on: Ui.dnd; toggled => { Ui.toggle-dnd(); } }
+            Tile { icon: "nightlight"; label: "Night light"; sub: Ui.night ? "4200 K" : "OFF"; on: Ui.night; toggled => { Ui.toggle-night(); } }
+        }
+        Row {
+            Tile {
+                icon: Ui.profile == "power-saver" ? "eco" : Ui.profile == "performance" ? "speed" : "balance";
+                label: "Power mode";
+                sub: Ui.profile == "power-saver" ? "POWER SAVER" : Ui.profile == "performance" ? "PERFORMANCE" : "BALANCED";
+                on: Ui.profile != "balanced";
+                toggled => { Ui.cycle-profile(); }
+            }
+            Tile {
+                icon: Ui.mic-muted ? "mic_off" : "mic"; label: "Microphone"; sub: Ui.mic-muted ? "MUTED" : "LIVE";
+                on: !Ui.mic-muted; more: true;
+                toggled => { Ui.toggle-mic(); } opened => { Ui.page = "sound"; }
+            }
+        }
+    }
+
+    Slider { icon: "light_mode"; value: Ui.brightness; moved(v) => { Ui.set-brightness(v); } }
+    Slider {
+        icon: Ui.muted ? "volume_off" : "volume_up"; value: Ui.muted ? 0 : Ui.volume; has-more: true;
+        moved(v) => { Ui.set-volume(v); } icon-clicked => { Ui.toggle-mute(); } more => { Ui.page = "sound"; }
+    }
+
+    if Ui.has-player: Rectangle {
+        height: 72px; border-radius: 22px; background: Theme.card;
+        HorizontalLayout {
+            padding: 12px; spacing: 12px;
+            Rectangle {
+                width: 48px; height: 48px; border-radius: 14px; background: Theme.card-hi; clip: true;
+                if Ui.has-art: Image { width: 100%; height: 100%; source: Ui.art; image-fit: cover; }
+            }
+            VerticalLayout {
+                alignment: center; spacing: 2px; horizontal-stretch: 1;
+                Text { text: Ui.track; overflow: elide; font-family: Theme.sans; font-size: 13px; font-weight: 500; color: Theme.fg; }
+                Caps { text: Ui.artist; overflow: elide; }
+            }
+            HorizontalLayout {
+                spacing: 2px; alignment: center;
+                VerticalLayout { alignment: center; IconButton { icon: "skip_previous"; clicked => { Ui.media("previous"); } } }
+                VerticalLayout { alignment: center; IconButton { icon: Ui.playing ? "pause" : "play_arrow"; active: true; clicked => { Ui.media("toggle"); } } }
+                VerticalLayout { alignment: center; IconButton { icon: "skip_next"; clicked => { Ui.media("next"); } } }
+            }
+        }
+    }
+
+    if Ui.tray.length > 0: HorizontalLayout {
+        spacing: 6px; alignment: start;
+        for t[i] in Ui.tray: Rectangle {
+            width: 36px; height: 36px; border-radius: 18px;
+            background: tta.has-hover ? Theme.card-hi : Theme.card;
+            Image { width: 18px; height: 18px; source: t.icon; }
+            tta := TouchArea {
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up) { Ui.tray-click(i, e.button == PointerEventButton.right); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-top: 6px;
+        Caps { text: "NOTIFICATIONS" + (Ui.notifications.length > 0 ? " · " + Ui.notifications.length : ""); }
+        Rectangle { horizontal-stretch: 1; }
+        if Ui.notifications.length > 0: Caps {
+            text: "CLEAR"; color: cta.has-hover ? Theme.red : Theme.fg;
+            cta := TouchArea { clicked => { Ui.clear-notifications(); } }
+        }
+    }
+    if Ui.notifications.length == 0: Caps { horizontal-alignment: center; text: "NOTHING NEW"; color: Theme.faint; height: 30px; }
+    if Ui.notifications.length > 0: Flickable {
+        property <length> content: list.preferred-height;
+        height: min(content, 300px);
+        content-height: content;
+        list := VerticalLayout {
+            spacing: 8px;
+            for n in Ui.notifications: Rectangle {
+                border-radius: 20px;
+                background: nta.has-hover ? Theme.card-hi : Theme.card;
+                nta := TouchArea { clicked => { Ui.activate(n.id); Ui.close(); } }
+                HorizontalLayout { padding: 12px; NotifCard { n: n; lines: 2; } }
+            }
+        }
+    }
+}
+
+component WifiPage inherits VerticalLayout {
+    spacing: 6px;
+    property <string> asking;
+    PageHeader { title: "Wi-Fi"; switch-on: Ui.wifi-on; switched => { Ui.toggle-wifi(); } }
+    Flickable {
+        height: min(list.preferred-height, 520px);
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            spacing: 2px;
+            for n in Ui.networks: VerticalLayout {
+                ListRow {
+                    icon: n.strength > 0.66 ? "wifi" : n.strength > 0.33 ? "wifi_2_bar" : "wifi_1_bar";
+                    label: n.name;
+                    sub: n.connected ? "CONNECTED" : n.busy ? "CONNECTING…" : n.known ? "SAVED" : "";
+                    trailing: n.secure ? "lock" : "";
+                    highlight: n.connected;
+                    action: n.known ? "qr_code_2" : "";
+                    acted => { Ui.share(n.name); Ui.page = "share"; }
+                    clicked => {
+                        if (n.connected || n.known || !n.secure) { Ui.wifi-click(n.name); }
+                        else { root.asking = root.asking == n.name ? "" : n.name; }
+                    }
+                }
+                if root.asking == n.name: Rectangle {
+                    height: 44px; border-radius: 22px; background: Theme.card; border-width: 1px; border-color: Theme.line;
+                    psk := TextInput {
+                        x: 18px; width: parent.width - 36px; vertical-alignment: center;
+                        input-type: password;
+                        font-family: Theme.mono; font-size: 14px; color: Theme.fg;
+                        init => { self.focus(); }
+                        accepted => { Ui.wifi-psk(n.name, self.text); self.text = ""; root.asking = ""; }
+                        Caps { visible: psk.text == ""; text: "PASSWORD"; color: Theme.faint; height: parent.height; x: 0; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SharePage inherits VerticalLayout {
+    spacing: 6px;
+    property <length> cell: 7px;
+    PageHeader { title: "Share Wi-Fi"; has-switch: false; back: "wifi"; }
+    Rectangle {
+        height: max(315px, (Ui.qr-size + 8) * root.cell);
+        if Ui.qr-size > 0: Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: (Ui.qr-size + 8) * root.cell; height: self.width;
+            border-radius: 28px; background: white;
+            for d in Ui.qr: Rectangle {
+                x: (d.x + 4) * root.cell; y: (d.y + 4) * root.cell;
+                width: root.cell; height: root.cell;
+                border-radius: d.eye ? 0 : root.cell / 2;
+                background: black;
+            }
+        }
+        if Ui.share-failed: Caps { text: "THIS NETWORK CAN'T BE SHARED"; }
+    }
+    Text { text: Ui.sharing; horizontal-alignment: center; overflow: elide; font-family: Theme.sans; font-size: 15px; font-weight: 600; color: Theme.fg; }
+    if !Ui.share-failed: Caps { horizontal-alignment: center; text: "SCAN WITH YOUR PHONE'S CAMERA"; }
+    Rectangle { height: 4px; }
+}
+
+component BtPage inherits VerticalLayout {
+    spacing: 6px;
+    PageHeader { title: "Bluetooth"; switch-on: Ui.bt-on; switched => { Ui.toggle-bt(); } }
+    Flickable {
+        height: min(list.preferred-height, 520px);
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            spacing: 2px;
+            for d[i] in Ui.devices: ListRow { icon: d.icon; label: d.name; sub: d.sub; highlight: d.connected; clicked => { Ui.bt-click(i); } }
+        }
+    }
+}
+
+component SoundPage inherits VerticalLayout {
+    spacing: 6px;
+    PageHeader { title: "Sound"; has-switch: false; }
+    Caps { text: "OUTPUT"; }
+    for n in Ui.sinks: ListRow { icon: n.icon; label: n.label; highlight: n.current; clicked => { Ui.sink(n.id); } }
+    Caps { text: "INPUT"; }
+    for n in Ui.sources: ListRow { icon: "mic"; label: n.label; highlight: n.current; clicked => { Ui.source(n.id); } }
+    if Ui.streams.length > 0: Caps { text: "APPS"; }
+    for s in Ui.streams: VerticalLayout {
+        spacing: 4px;
+        Caps { text: s.name; color: Theme.fg; }
+        Slider {
+            height: 34px;
+            icon: s.muted ? "volume_off" : "graphic_eq";
+            value: s.muted ? 0 : s.volume;
+            moved(v) => { Ui.stream-volume(s.id, v); }
+            icon-clicked => { Ui.stream-mute(s.id); }
+        }
+    }
+    Rectangle { height: 4px; }
+}
+
+// Une page du centre : elle arrive en glissant, la précédente s'efface.
+component Page {
+    in property <string> name;
+    in property <length> inner-height;
+    property <bool> on: Ui.page == name;
+    opacity: on ? 1 : 0;
+    animate opacity { duration: Theme.med; easing: ease-in-out; }
+    visible: self.opacity > 0;
+    x: 18px + (on ? 0 : name == "main" ? -24px : 24px);
+    animate x { duration: Theme.slow; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+    y: 18px;
+    height: 2000px;
+    @children
+}
+
+component Control {
+    in property <string> page: Ui.page;
+    width: 420px;
+    height: (page == "main" ? main.preferred-height : page == "wifi" ? wifi.preferred-height : page == "share" ? share.preferred-height
+        : page == "bluetooth" ? bt.preferred-height : sound.preferred-height) + 36px;
+    Page { name: "main"; width: root.width - 36px; main := ControlMain { x: 0; y: 0; width: parent.width; height: self.preferred-height; } }
+    Page { name: "wifi"; width: root.width - 36px; wifi := WifiPage { x: 0; y: 0; width: parent.width; height: self.preferred-height; } }
+    Page { name: "share"; width: root.width - 36px; share := SharePage { x: 0; y: 0; width: parent.width; height: self.preferred-height; } }
+    Page { name: "bluetooth"; width: root.width - 36px; bt := BtPage { x: 0; y: 0; width: parent.width; height: self.preferred-height; } }
+    Page { name: "sound"; width: root.width - 36px; sound := SoundPage { x: 0; y: 0; width: parent.width; height: self.preferred-height; } }
+}
+
+// Une vue : elle arrive quand l'îlot s'ouvre, et part avant qu'il se referme.
+component Fade {
+    in property <bool> on;
+    // Toute la pilule (donnée par l'appelant) : sinon Slint centre le contenu sur un élément de taille nulle.
+    x: 0; y: 0;
+    opacity: on ? 1 : 0;
+    animate opacity { duration: on ? Theme.med : 120ms; delay: on ? 80ms : 0; easing: ease-out; }
+    visible: self.opacity > 0;
+    @children
+}
+
+// ── L'îlot ──────────────────────────────────────────────────────────────────
+
+export component Island inherits Window {
+    background: transparent;
+    property <length> top: 6.4px;
+    property <length> bar-h: 29.6px;
+    property <string> view: Ui.here ? Ui.mode : Ui.focused && Ui.osd-shown ? "osd" : Ui.focused && Ui.popup-shown ? "notif" : "idle";
+    // La barre devient le centre de contrôle : 0 en barre, 1 en panneau ; ses éléments y voyagent.
+    property <float> dock: 0;
+    animate dock { duration: Theme.slow; easing: cubic-bezier(0.3, 0, 0.05, 1); }
+    changed view => {
+        if (view == "control") { dock = 1; } else if (view == "idle") { dock = 0; }
+        if (view == "launcher") { launcher.start(); }
+        if (view == "clipboard") { clipboard.start(); }
+        if (view == "power") { power.sel = 0; power.focus(); }
+        if (view == "control" || view == "idle") { scope.focus(); }
+    }
+    function lerp(a: length, b: length) -> length { return a + (b - a) * dock; }
+
+    // La barre : les espaces, l'heure, l'état.
+    property <length> spaces-w: ws-row.preferred-width;
+    property <length> status-w: status.preferred-width;
+    property <length> bar-w: spaces-w + 12px + 64px + 12px + status-w + 28px;
+    property <length> bar-left: round((self.width - bar-w) / 2 / 1phx) * 1phx + 14px;
+    property <length> dock-left: round((self.width - 420px) / 2 / 1phx) * 1phx + 18px;
+
+    property <length> want-w:
+        view == "osd" ? 300px : view == "notif" ? 420px : view == "launcher" ? 560px : view == "clipboard" ? 560px
+        : view == "power" ? power.width : view == "control" ? 420px : ceil(bar-w / 2px) * 2px;
+    property <length> want-h:
+        view == "osd" ? 38px : view == "notif" ? notif.height : view == "launcher" ? launcher.height : view == "clipboard" ? clipboard.height
+        : view == "power" ? 150px : view == "control" ? control.height : bar-h;
+
+    pill := Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.top;
+        width: root.want-w;
+        height: root.want-h;
+        animate width, height { duration: Theme.slow; easing: cubic-bezier(0.3, 0, 0.05, 1); }
+        border-radius: min(self.height / 2, 26px);
+        background: Theme.bg;
+        border-width: 1.6px;
+        border-color: #3a3a3d;
+        clip: true;
+        changed x => { Ui.pill(self.x, self.y, self.width, self.height); }
+        changed width => { Ui.pill(self.x, self.y, self.width, self.height); }
+        changed height => { Ui.pill(self.x, self.y, self.width, self.height); }
+        init => { Ui.pill(self.x, self.y, self.width, self.height); }
+
+        scope := FocusScope {
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { Ui.close(); return accept; }
+                reject
+            }
+            // Repos : un clic ouvre le centre.
+            if root.view == "idle": TouchArea { clicked => { Ui.open("control", "main"); } }
+
+            Fade { width: pill.width; height: pill.height; on: root.view == "osd"; OsdView { x: (pill.width - self.width) / 2; y: 0; } }
+            Fade { width: pill.width; height: pill.height; on: root.view == "notif"; notif := NotifView { x: (pill.width - self.width) / 2; y: 0; } }
+            Fade { width: pill.width; height: pill.height; on: root.view == "launcher"; launcher := LauncherView { x: (pill.width - self.width) / 2; y: 0; } }
+            Fade { width: pill.width; height: pill.height; on: root.view == "clipboard"; clipboard := ClipboardView { x: (pill.width - self.width) / 2; y: 0; } }
+            Fade { width: pill.width; height: pill.height; on: root.view == "power"; power := PowerView { x: (pill.width - self.width) / 2; y: 0; } }
+            Fade { width: pill.width; height: pill.height; on: root.view == "control"; control := Control { x: (pill.width - self.width) / 2; y: 0; } }
+
+            // Les éléments de la barre, par-dessus : les mêmes au repos et dans le panneau.
+            Rectangle {
+                x: -pill.x;
+                opacity: root.view == "idle" || (root.view == "control" && Ui.page == "main") ? 1 : 0;
+                animate opacity { duration: Theme.med; easing: ease-in-out; }
+                ws-row := HorizontalLayout {
+                    x: root.lerp(root.bar-left, root.dock-left);
+                    y: root.lerp(root.top + (root.bar-h - 5.6px) / 2, root.top + 22px) - root.top;
+                    spacing: 4px;
+                    for w in Ui.workspaces: Rectangle {
+                        width: w.active ? 18.4px : 5.6px; height: 5.6px; border-radius: 2.8px;
+                        background: w.urgent ? Theme.red : w.active ? Theme.fg : Theme.faint;
+                        animate width, background { duration: Theme.med; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+                        TouchArea { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; clicked => { Ui.hypr-workspace(w.id); } }
+                    }
+                }
+                clock := DotClock {
+                    pitch: 2; to-pitch: 5; grow: root.dock;
+                    x: root.lerp(root.bar-left + root.spaces-w + 12px, root.dock-left);
+                    y: root.lerp(root.top + (root.bar-h - self.height) / 2, root.top + 44px) - root.top;
+                }
+                status := HorizontalLayout {
+                    x: root.lerp(root.bar-left + root.spaces-w + 12px + 64px + 12px, root.dock-left + 384px - self.preferred-width);
+                    y: root.lerp(root.top + (root.bar-h - 12px) / 2, root.top + 25px - 6px) - root.top;
+                    height: 12px;
+                    spacing: 6px;
+                    if Ui.recording: VerticalLayout { alignment: center; Rectangle {
+                        width: 8px; height: 8px; border-radius: 4px; background: Theme.red;
+                        property <float> blink: Ui.recording ? 0.25 : 1;
+                        animate blink { duration: 700ms; iteration-count: -1; direction: alternate; }
+                        opacity: blink;
+                    } }
+                    if Ui.laptop && Ui.on-battery && Ui.battery < 0.2: DotText { text: round(Ui.battery * 100); font-size: 15px; color: Theme.red; }
+                    if Ui.phone: Icon { name: "smartphone"; size: 14px; }
+                    if Ui.playing: VerticalLayout { alignment: center; EqBars { playing: Ui.playing; } }
+                    if Ui.dnd: Icon { name: "do_not_disturb_on"; size: 14px; color: Theme.dim; }
+                    if !Ui.dnd && Ui.notifications.length > 0: VerticalLayout { alignment: center; Rectangle { width: 4.8px; height: 4.8px; border-radius: 2.4px; background: Theme.red; } }
+                }
+            }
+        }
+    }
+}
+

@@ -1,20 +1,5 @@
-import { Theme, Icon, Caps, DotText } from "common.slint";
+import { Theme } from "common.slint";
 export { Theme }
+export { Island, Ui, Ws, DotSlot, Notif, Event, TrayItem, Net, Dev, Node, Stream, App, Clip, QrDot } from "island.slint";
 // Les fenêtres : une ligne par app.
 export { HelloWindow } from "apps/hello.slint";
-
-export component Island inherits Window {
-    background: transparent;
-    in property <string> clock: "12:00";
-    Rectangle {
-        x: (parent.width - self.width) / 2;
-        width: 220px; height: 30px; y: 6px;
-        border-radius: 15px; background: Theme.bg; border-width: 1.6px; border-color: #3a3a3d;
-        HorizontalLayout {
-            padding-left: 14px; spacing: 10px; alignment: center;
-            Text { text: "wifi"; font-family: Theme.icons; font-size: 16px; color: Theme.fg; vertical-alignment: center; }
-            Text { text: root.clock; font-family: Theme.dot; font-size: 18px; color: Theme.fg; vertical-alignment: center; }
-            Text { text: "Geist ok"; font-family: Theme.sans; font-size: 12px; color: Theme.dim; vertical-alignment: center; }
-        }
-    }
-}

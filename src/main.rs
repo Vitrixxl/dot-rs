@@ -1,5 +1,9 @@
 //! Dot : le bureau, en Rust. `dot` lance le shell ; `dot ipc <cible> <fonction> [args]` lui parle.
 mod apps;
+mod clock;
+mod icons;
+mod lock;
+mod svc;
 mod hypr;
 mod ipc;
 mod platform;

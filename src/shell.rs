@@ -1,31 +1,87 @@
-//! Le bureau : un fond et un îlot par écran, et ce qu'on leur demande par `dot ipc`.
+//! Le bureau : un fond et un îlot par écran, ce que l'îlot montre, et ce qu'on lui demande par `dot ipc`.
 use std::cell::RefCell;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, VecModel};
 use smithay_client_toolkit::reexports::calloop::LoopHandle;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 use wayland_client::QueueHandle;
 
-use crate::platform::{Role, with_role};
+use crate::platform::{Role, adapter, with_role};
 use crate::wl::State;
-use crate::Island;
+use crate::{DotSlot, Island, Ui};
 
-struct Screen {
-    name: String,
-    island: Island,
+pub struct Screen {
+    pub name: String,
+    pub island: Island,
+}
+
+/// L'état partagé : ce que l'îlot montre, où, et les réglages gardés.
+#[derive(Default)]
+pub struct Shell {
+    pub screens: Vec<Screen>,
+    pub mode: String,
+    pub page: String,
+    pub screen: String, // l'écran où le panneau est ouvert
+    pub focused: String,
+    pub digits: [Vec<DotSlot>; 4],
+    pub date: String,
+    pub settings: Settings,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub dnd: bool,
+    pub night_light: bool,
+    pub launches: std::collections::HashMap<String, u32>,
 }
 
 thread_local! {
-    static SCREENS: RefCell<Vec<Screen>> = const { RefCell::new(Vec::new()) };
+    pub static SHELL: RefCell<Shell> = RefCell::new(Shell::default());
+    pub static STANDALONE_APP: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> R {
+    SHELL.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Applique `f` au `Ui` de chaque îlot.
+pub fn each(f: impl Fn(&Ui)) {
+    let islands: Vec<Island> = with(|s| s.screens.iter().map(|s| s.island.clone_strong()).collect());
+    for i in islands {
+        f(&i.global::<Ui>());
+    }
+}
+
+/// Un modèle Slint fait d'une liste Rust.
+pub fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(v))
+}
+
+pub fn state_dir() -> std::path::PathBuf {
+    let base = std::env::var("XDG_STATE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| {
+        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/state")
+    });
+    let d = base.join("dot");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn load_settings() -> Settings {
+    std::fs::read(state_dir().join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_settings() {
+    with(|s| {
+        if let Ok(b) = serde_json::to_vec_pretty(&s.settings) {
+            let _ = std::fs::write(state_dir().join("state.json"), b);
+        }
+    });
 }
 
 /// Les écrans voulus : DOT_OUTPUTS=DOTTEST pour un banc d'essai sur un écran caché.
 fn wanted(name: &str) -> bool {
     std::env::var("DOT_OUTPUTS").map_or(true, |v| v.split(',').any(|n| n == name))
-}
-
-thread_local! {
-    pub static STANDALONE_APP: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 pub fn start(st: &mut State, handle: &LoopHandle<'static, State>, qh: &QueueHandle<State>) {
@@ -36,8 +92,13 @@ pub fn start(st: &mut State, handle: &LoopHandle<'static, State>, qh: &QueueHand
         }
         return;
     }
+    with(|s| {
+        s.settings = load_settings();
+        s.page = "main".into();
+    });
     crate::ipc::listen(handle, |args| command(args));
     outputs_changed(st, qh);
+    crate::svc::start();
 }
 
 pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
@@ -45,7 +106,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
         return;
     }
     for (name, output, _) in st.outputs() {
-        if !wanted(&name) || SCREENS.with(|s| s.borrow().iter().any(|s| s.name == name)) {
+        if !wanted(&name) || with(|s| s.screens.iter().any(|s| s.name == name)) {
             continue;
         }
         if let Some(wp) = crate::wallpaper::Wallpaper::new(st, qh, &output) {
@@ -56,30 +117,98 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
                 namespace: "dot-island",
                 layer: Layer::Top,
                 anchor: Anchor::TOP,
-                size: (560, 1000),
+                size: (600, 1100),
                 exclusive: 40,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
             },
             || Island::new().unwrap(),
         );
+        wire(&island, &name);
         island.show().unwrap();
-        SCREENS.with(|s| s.borrow_mut().push(Screen { name, island }));
+        with(|s| s.screens.push(Screen { name, island }));
+        crate::svc::refresh_all();
     }
+}
+
+/// Les rappels d'un îlot vers le Rust.
+fn wire(island: &Island, name: &str) {
+    let ui = island.global::<Ui>();
+    let weak = island.as_weak();
+    let n = name.to_string();
+    ui.on_pill(move |x, y, w, h| {
+        let Some(i) = weak.upgrade() else { return };
+        let Some(a) = adapter(i.window()) else { return };
+        let open = with(|s| !s.mode.is_empty() && s.screen == n);
+        // Fermé, seule la pilule prend la souris ; ouvert, tout l'îlot (un clic à côté ferme).
+        a.set_input(if open { None } else { Some([x as i32, y as i32, w.ceil() as i32 + 1, h.ceil() as i32 + 1]) });
+    });
+    ui.on_close(close);
+    ui.on_open(|m, p| open(&m, &p));
+    ui.on_open_app(|a| {
+        close();
+        crate::apps::open(&a);
+    });
+    ui.on_hypr_workspace(|id| crate::hypr::dispatch(&format!("hl.dsp.focus({{ workspace = {id} }})")));
+    crate::svc::wire(&ui);
+}
+
+pub fn open(mode: &str, page: &str) {
+    with(|s| {
+        s.screen = s.focused.clone();
+        s.page = if page.is_empty() { "main".into() } else { page.into() };
+        s.mode = mode.into();
+    });
+    apply();
+}
+
+pub fn toggle(mode: &str, page: &str) {
+    let same = with(|s| s.mode == mode && s.screen == s.focused && (page.is_empty() || s.page == page));
+    if same { close() } else { open(mode, page) }
+}
+
+pub fn close() {
+    with(|s| s.mode.clear());
+    apply();
+}
+
+/// Pousse le mode, la page et l'écran dans chaque îlot ; le clavier va à l'îlot ouvert.
+pub fn apply() {
+    let (mode, page, screen, focused) = with(|s| (s.mode.clone(), s.page.clone(), s.screen.clone(), s.focused.clone()));
+    let islands: Vec<(String, Island)> = with(|s| s.screens.iter().map(|s| (s.name.clone(), s.island.clone_strong())).collect());
+    for (name, i) in islands {
+        let ui = i.global::<Ui>();
+        let here = !mode.is_empty() && screen == name;
+        ui.set_here(here);
+        ui.set_focused(focused == name || focused.is_empty());
+        ui.set_mode(mode.as_str().into());
+        ui.set_page(page.as_str().into());
+        if let Some(a) = adapter(i.window()) {
+            a.set_keyboard(if here { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+            if here {
+                a.set_input(None);
+            }
+        }
+    }
+    crate::svc::opened(&mode, &page);
 }
 
 pub fn session_locked() {}
 
 fn command(args: &[&str]) -> String {
     match args {
-        ["island", "clock", t] => {
-            SCREENS.with(|s| s.borrow().iter().for_each(|s| s.island.set_clock((*t).into())));
-            "ok".into()
-        }
+        ["island", "launcher"] => toggle("launcher", ""),
+        ["island", "control"] => toggle("control", ""),
+        ["island", p @ ("wifi" | "share" | "bluetooth" | "sound")] => toggle("control", p),
+        ["island", "power"] => toggle("power", ""),
+        ["island", "clipboard"] => toggle("clipboard", ""),
+        ["island", "close"] => close(),
+        ["island", "phone", on] => each(|u| u.set_phone(*on == "true")),
         ["island", app @ ("notes" | "files" | "packages" | "monitor" | "hello")] => {
+            close();
             crate::apps::open(app);
-            "ok".into()
         }
-        _ => format!("unknown: {}", args.join(" ")),
+        _ => return crate::svc::command(args).unwrap_or_else(|| format!("unknown: {}", args.join(" "))),
     }
+    "ok".into()
 }

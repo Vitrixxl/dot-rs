@@ -1,0 +1,116 @@
+//! Les services : ce que l'îlot montre (heure, espaces, batterie, son, réseau…) et ce qu'il commande.
+//! Chacun tourne dans son fil quand il attend quelque chose, et rapporte sur la boucle principale.
+use std::process::{Command, Stdio};
+
+use crate::Ui;
+
+pub mod agenda;
+pub mod audio;
+pub mod bluetooth;
+pub mod clip;
+pub mod hypr;
+pub mod launcher;
+pub mod media;
+pub mod network;
+pub mod notify;
+pub mod power;
+pub mod time;
+
+/// Exécute sur la boucle principale (depuis un autre fil).
+pub fn main_thread(f: impl FnOnce() + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(f);
+}
+
+/// Lance un programme sans l'attendre, détaché de Dot.
+pub fn spawn(argv: &[&str]) {
+    if argv.is_empty() {
+        return;
+    }
+    let _ = Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|mut c| std::thread::spawn(move || c.wait()));
+}
+
+pub fn sh(cmd: &str) {
+    spawn(&["sh", "-c", cmd]);
+}
+
+/// La sortie d'un programme (bloquant : depuis un fil, ou pour une commande très courte).
+pub fn output(argv: &[&str]) -> Option<String> {
+    let o = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Lance `f` dans un fil, puis `done` avec son résultat sur la boucle principale.
+pub fn background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) {
+    std::thread::spawn(move || {
+        let v = f();
+        main_thread(move || done(v));
+    });
+}
+
+pub fn start() {
+    time::start();
+    hypr::start();
+    power::start();
+    audio::start();
+    media::start();
+    network::start();
+    bluetooth::start();
+    notify::start();
+    agenda::start();
+}
+
+/// Un nouvel îlot : lui donner tout ce qu'on sait déjà.
+pub fn refresh_all() {
+    time::push();
+    hypr::push();
+    power::push();
+    audio::push();
+    media::push();
+    network::push();
+    bluetooth::push();
+    notify::push();
+    agenda::push();
+}
+
+pub fn wire(ui: &Ui) {
+    power::wire(ui);
+    audio::wire(ui);
+    media::wire(ui);
+    network::wire(ui);
+    bluetooth::wire(ui);
+    notify::wire(ui);
+    launcher::wire(ui);
+    clip::wire(ui);
+}
+
+/// Le panneau a changé de vue : charger ce qu'elle montre, arrêter ce qui ne sert plus.
+pub fn opened(mode: &str, page: &str) {
+    match mode {
+        "launcher" => launcher::search(""),
+        "clipboard" => clip::load(),
+        _ => {}
+    }
+    network::scanning(mode == "control" && (page == "wifi" || page == "main"));
+    bluetooth::scanning(mode == "control" && (page == "bluetooth" || page == "main"), page == "bluetooth");
+    audio::detailed(mode == "control" && page == "sound");
+}
+
+pub fn command(args: &[&str]) -> Option<String> {
+    match args {
+        ["brightness", "up"] => power::step_brightness(0.05),
+        ["brightness", "down"] => power::step_brightness(-0.05),
+        ["notifications", "dnd"] => power::toggle_dnd(),
+        ["notifications", "clear"] => notify::clear(),
+        ["volume", "up"] => audio::step(0.05),
+        ["volume", "down"] => audio::step(-0.05),
+        ["volume", "mute"] => audio::toggle_mute(),
+        _ => return None,
+    }
+    Some("ok".into())
+}
