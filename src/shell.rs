@@ -68,7 +68,9 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
     }
 }
 
-pub fn session_locked() {}
+pub fn session_locked() {
+    crate::apps::packages::forget_password();
+}
 
 fn command(args: &[&str]) -> String {
     match args {
