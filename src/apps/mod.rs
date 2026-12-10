@@ -6,6 +6,7 @@ use slint::ComponentHandle;
 
 use crate::platform::{Role, with_role};
 
+pub mod files;
 pub mod hello;
 
 thread_local! {
@@ -15,7 +16,7 @@ thread_local! {
 
 /// Ouvre la fenêtre `name`, ou va dessus si elle l'est déjà. Faux si le nom est inconnu.
 pub fn open(name: &str) -> bool {
-    let known: &[&'static str] = &["hello"];
+    let known: &[&'static str] = &["hello", "files"];
     let Some(&name) = known.iter().find(|n| **n == name) else { return false };
     if OPEN.with(|o| o.borrow().iter().any(|(n, _)| *n == name)) {
         crate::hypr::dispatch(&format!("hl.dsp.focus({{ window = \"title:^{}$\" }})", title(name)));
@@ -23,6 +24,7 @@ pub fn open(name: &str) -> bool {
     }
     let handle: Box<dyn std::any::Any> = match name {
         "hello" => Box::new(hello::open()),
+        "files" => Box::new(files::open()),
         _ => return false,
     };
     OPEN.with(|o| o.borrow_mut().push((name, handle)));
