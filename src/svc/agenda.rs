@@ -9,7 +9,7 @@ pub fn start() {
     push();
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -17,7 +17,8 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
-fn ymd(days: i64) -> String {
+/// (année, mois, jour) d'un numéro de jour depuis le 1970-01-01.
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -26,10 +27,15 @@ fn ymd(days: i64) -> String {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{:02}-{:02}", yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
-fn hhmm(ms: i64) -> String {
+pub(crate) fn ymd(days: i64) -> String {
+    let (y, m, d) = civil(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub(crate) fn hhmm(ms: i64) -> String {
     let t = ms / 1000;
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
@@ -38,9 +44,15 @@ fn hhmm(ms: i64) -> String {
     }
 }
 
+/// La copie du téléphone ; DOT_AGENDA pour tester sur un fichier jetable.
+pub(crate) fn path() -> std::path::PathBuf {
+    std::env::var_os("DOT_AGENDA").map(Into::into).unwrap_or_else(|| {
+        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/dot-drop/agenda.json")
+    })
+}
+
 pub fn push() {
-    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/dot-drop/agenda.json");
-    let events: Vec<Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let events: Vec<Value> = std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let (y, mo, d, wd, _, _, _) = local();
     let today_n = days_from_civil(y as i64, mo as i64, d as i64);
     let (today, tomorrow) = (ymd(today_n), ymd(today_n + 1));
