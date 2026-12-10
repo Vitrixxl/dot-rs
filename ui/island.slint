@@ -979,7 +979,8 @@ export component Island inherits Window {
                     if Ui.phone: Icon { name: "smartphone"; size: 14px; }
                     if Ui.playing: VerticalLayout { alignment: center; EqBars { playing: Ui.playing; } }
                     if Ui.dnd: Icon { name: "do_not_disturb_on"; size: 14px; color: Theme.dim; }
-                    if !Ui.dnd && Ui.notifications.length > 0: VerticalLayout { alignment: center; Rectangle { width: 4.8px; height: 4.8px; border-radius: 2.4px; background: Theme.red; } }
+                    // Le point rouge, toujours là : la signature de la barre.
+                    VerticalLayout { alignment: center; Rectangle { width: 4.8px; height: 4.8px; border-radius: 2.4px; background: Theme.red; } }
                 }
             }
         }
