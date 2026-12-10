@@ -20,7 +20,7 @@ thread_local! {
 }
 
 /// Un petit coffre : la mémoire du mot de passe est effacée quand on le vide.
-mod zeroize_lite {
+pub mod zeroize_lite {
     #[derive(Default)]
     pub struct Secret(pub String);
     impl Secret {
@@ -80,7 +80,7 @@ pub fn each_lock(f: &dyn Fn(&Ui)) {
 }
 
 /// Un carreau du motif : un point gris (#1c1c1e) au milieu de 26 × 26 points, dessiné en double.
-fn tile() -> slint::Image {
+pub fn tile() -> slint::Image {
     let n = 52u32;
     let mut px = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(n, n);
     for (i, p) in px.make_mut_slice().iter_mut().enumerate() {

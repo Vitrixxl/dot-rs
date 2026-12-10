@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lance `dot window <nom>` dans un cage sans écran : rien n'apparaît sur le bureau, le clavier
+# Lance `dot window <nom>` (ou `dot greeter`) dans un cage sans écran : rien n'apparaît sur le bureau, le clavier
 # de l'utilisateur n'est pas touché. Ensuite :
 #   tools/cage-test.sh start notes            démarre (DOT_NOTES, etc. passent par l'environnement)
 #   tools/cage-test.sh key -k Return          wtype vers la fenêtre (mêmes arguments que wtype)
@@ -16,12 +16,13 @@ safe() { d=$(disp); [ -n "$d" ] && [ "$d" != "${HYPR_DISPLAY:-wayland-1}" ] || {
 case $1 in
   start)
     shift
-    pkill -f "cage -- $here/target/release/dot window $1\$" 2>/dev/null || true
+    [ "$1" = greeter ] && mode=greeter || mode="window $1"   # GREETD_SOCK passe par l'environnement
+    pkill -f "cage -- $here/target/release/dot $mode\$" 2>/dev/null || true
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 \
-      setsid cage -- "$here/target/release/dot" window "$@" > "$ST.log" 2>&1 < /dev/null &
+      setsid cage -- "$here/target/release/dot" $mode "${@:2}" > "$ST.log" 2>&1 < /dev/null &
     echo $! > "$ST.pid"
     for i in $(seq 40); do
-      p=$(pgrep -f "^$here/target/release/dot window $1" | head -1 || true)
+      p=$(pgrep -f "^$here/target/release/dot $mode" | head -1 || true)
       if [ -n "$p" ]; then
         d=$(tr '\0' '\n' < /proc/$p/environ | sed -n 's/^WAYLAND_DISPLAY=//p')
         [ -n "$d" ] && { echo "$d" > "$ST.display"; echo "$p" > "$ST.app"; break; }

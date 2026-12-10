@@ -280,7 +280,8 @@ impl State {
             surface,
             viewport,
             _fractional: fractional,
-            scale120: 120,
+            // DOT_SCALE=1.25 : l'échelle quand le compositeur n'en donne pas (le cage de l'écran de connexion).
+            scale120: std::env::var("DOT_SCALE").ok().and_then(|v| v.parse::<f32>().ok()).map_or(120, |k| (k * 120.0).round() as u32),
             logical,
             configured: false,
             frame_pending: false,

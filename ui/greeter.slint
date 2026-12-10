@@ -1,0 +1,116 @@
+// L'écran de connexion (greetd, dans cage) : l'heure en points comme au verrouillage, l'utilisateur,
+// le mot de passe, la session en bas à gauche, l'alimentation en bas à droite.
+import { Theme, Icon, Caps, DotText, IconButton } from "common.slint";
+import { DotClock, Ui } from "island.slint";
+
+export component Greeter inherits Window {
+    in property <string> user-name;
+    in property <string> initial;
+    in property <bool> many-users;
+    in property <string> session;
+    in property <int> count;
+    in property <bool> busy;
+    in property <bool> failed;
+    in property <string> message;
+    in property <bool> leaving;
+    in property <length> shake;
+    callback key(string, bool); // texte, Ctrl : tout le clavier va au Rust
+    callback power(string); // reboot | poweroff
+    title: "Dot greeter";
+    background: Theme.bg;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    property <float> shown: 0;
+    init => { shown = 1; scope.focus(); }
+    animate shown { duration: Theme.slow; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+    scope := FocusScope {
+        key-pressed(e) => { root.key(e.text, e.modifiers.control); accept }
+    }
+    Rectangle {
+        opacity: root.leaving ? 0 : root.shown;
+        animate opacity { duration: Theme.slow; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+        Image {
+            width: 100%; height: 100%;
+            source: Ui.grid-tile;
+            horizontal-tiling: repeat; vertical-tiling: repeat;
+        }
+        VerticalLayout {
+            y: (root.height - self.preferred-height) / 2 - root.height * 0.08;
+            height: self.preferred-height;
+            spacing: 44px;
+            HorizontalLayout { alignment: center; DotClock { pitch: 17; } }
+            Caps { horizontal-alignment: center; text: Ui.long-date; font-size: 13px; letter-spacing: 3px; }
+        }
+
+        // Utilisateur : un clic (ou ↑↓) passe au suivant.
+        user := HorizontalLayout {
+            x: (root.width - self.width) / 2; y: field.y - 18px - 34px;
+            width: self.preferred-width; height: 34px;
+            spacing: 10px;
+            Rectangle {
+                width: 34px; height: 34px; border-radius: 17px;
+                background: Theme.card;
+                DotText { text: root.initial; font-size: 22px; color: Theme.red; horizontal-alignment: center; }
+            }
+            Text { text: root.user-name; font-family: Theme.sans; font-size: 17px; font-weight: 500; color: Theme.fg; vertical-alignment: center; }
+            if root.many-users: Icon { name: "unfold_more"; size: 16px; color: Theme.dim; }
+        }
+        TouchArea {
+            x: user.x; y: user.y; width: user.width; height: user.height;
+            clicked => { root.key(Key.DownArrow, false); }
+        }
+
+        // Le mot de passe : un point par caractère.
+        field := Rectangle {
+            property <length> dots-w: root.count > 0 ? root.count * 8px + (root.count - 1) * 8px : 0;
+            width: max(240px, dots-w + 56px);
+            animate width { duration: Theme.med; easing: ease-out; }
+            height: 52px;
+            x: (root.width - self.width) / 2 + root.shake;
+            animate x { duration: 60ms; }
+            y: root.height * 0.86 - self.height;
+            border-radius: 26px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: root.failed ? Theme.red : Theme.line;
+            animate border-color { duration: Theme.med; }
+            Rectangle {
+                x: round((field.width - field.dots-w) / 2 / 1phx) * 1phx;
+                animate x { duration: Theme.med; easing: ease-out; }
+                y: (field.height - 8px) / 2; height: 8px;
+                for i in root.count: Rectangle {
+                    x: i * 16px; y: 0; width: 8px; height: 8px; border-radius: 4px;
+                    background: root.busy ? Theme.dim : Theme.fg;
+                }
+            }
+            if root.count == 0: Caps {
+                x: 24px; width: parent.width - 48px;
+                horizontal-alignment: center; overflow: elide;
+                text: root.message != "" ? root.message.to-uppercase() : "TYPE YOUR PASSWORD";
+                color: root.failed ? Theme.red : Theme.faint;
+            }
+        }
+
+        // Session, en bas à gauche : un clic (ou Tab) passe à la suivante.
+        session := HorizontalLayout {
+            x: 32px; y: root.height - 32px - 16px;
+            width: self.preferred-width; height: 16px;
+            spacing: 8px;
+            Icon { name: "desktop_windows"; size: 16px; color: Theme.dim; }
+            Caps { text: root.session.to-uppercase(); color: Theme.fg; }
+        }
+        TouchArea {
+            x: session.x; y: session.y; width: session.width; height: session.height;
+            clicked => { root.key(Key.Tab, false); }
+        }
+
+        // Alimentation, en bas à droite.
+        HorizontalLayout {
+            x: root.width - 24px - self.width; y: root.height - 24px - 40px;
+            width: self.preferred-width; height: 40px;
+            spacing: 6px;
+            IconButton { icon: "restart_alt"; size: 40px; tint: Theme.dim; clicked => { root.power("reboot"); } }
+            IconButton { icon: "power_settings_new"; size: 40px; tint: Theme.dim; clicked => { root.power("poweroff"); } }
+        }
+    }
+}
