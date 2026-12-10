@@ -13,6 +13,7 @@ use crate::{DotSlot, Island, Ui};
 pub struct Screen {
     pub name: String,
     pub island: Island,
+    pub home: crate::Home,
 }
 
 /// L'état partagé : ce que l'îlot montre, où, et les réglages gardés.
@@ -128,7 +129,29 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
         );
         wire(&island, &name);
         island.show().unwrap();
-        with(|s| s.screens.push(Screen { name, island }));
+        // L'accueil, sous les fenêtres : seule la rangée d'icônes prend la souris (le fond garde sa lumière).
+        let home = with_role(
+            Role::Layer {
+                namespace: "dot-home",
+                layer: Layer::Bottom,
+                anchor: Anchor::empty(),
+                size: (680, 160),
+                exclusive: 0,
+                keyboard: KeyboardInteractivity::None,
+                output: Some(name.clone()),
+            },
+            || crate::Home::new().unwrap(),
+        );
+        home.on_open(|id| match id.as_str() {
+            "launcher" => open("launcher", ""),
+            "control" => open("control", ""),
+            app => { crate::apps::open(app); }
+        });
+        if let Some(a) = adapter(home.window()) {
+            a.set_input(Some([0, 0, 0, 0])); // caché au départ : la souris passe au travers
+        }
+        home.show().unwrap();
+        with(|s| s.screens.push(Screen { name, island, home }));
         crate::svc::refresh_all();
     }
 }
@@ -223,4 +246,18 @@ fn command(args: &[&str]) -> String {
         _ => return crate::svc::command(args).unwrap_or_else(|| format!("unknown: {}", args.join(" "))),
     }
     "ok".into()
+}
+
+/// Montre ou cache l'accueil d'un écran.
+pub fn home(name: &str, shown: bool) {
+    let h = with(|s| s.screens.iter().find(|s| s.name == name).map(|s| s.home.clone_strong()));
+    if let Some(h) = h {
+        if h.get_shown() != shown {
+            h.set_shown(shown);
+            if let Some(a) = adapter(h.window()) {
+                // Caché, il laisse passer la souris jusqu'au fond.
+                a.set_input(if shown { None } else { Some([0, 0, 0, 0]) });
+            }
+        }
+    }
 }

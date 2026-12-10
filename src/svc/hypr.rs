@@ -15,7 +15,7 @@ use slint::ComponentHandle;
 #[derive(Default, Clone)]
 struct Snapshot {
     monitors: Vec<(String, i64, bool)>, // nom, espace actif, focus
-    workspaces: Vec<(i64, String)>,     // id, écran
+    workspaces: Vec<(i64, String, i64)>, // id, écran, fenêtres
 }
 
 thread_local! {
@@ -40,7 +40,8 @@ pub fn start() {
                         }
                         "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "createworkspace" | "createworkspacev2"
                         | "destroyworkspace" | "destroyworkspacev2" | "moveworkspace" | "moveworkspacev2" | "monitoradded"
-                        | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" | "renameworkspace" => main_thread(refresh),
+                        | "monitoraddedv2" | "monitorremoved" | "monitorremovedv2" | "renameworkspace" | "openwindow" | "closewindow"
+                        | "movewindow" | "movewindowv2" => main_thread(refresh),
                         _ => {}
                     }
                 }
@@ -59,7 +60,7 @@ fn refresh() {
             let monitors = mons.as_array().into_iter().flatten().map(|m| {
                 (m["name"].as_str().unwrap_or("").to_string(), m["activeWorkspace"]["id"].as_i64().unwrap_or(0), m["focused"].as_bool().unwrap_or(false))
             }).collect();
-            let workspaces = wss.as_array().into_iter().flatten().map(|w| (w["id"].as_i64().unwrap_or(0), w["monitor"].as_str().unwrap_or("").to_string())).collect();
+            let workspaces = wss.as_array().into_iter().flatten().map(|w| (w["id"].as_i64().unwrap_or(0), w["monitor"].as_str().unwrap_or("").to_string(), w["windows"].as_i64().unwrap_or(0))).collect();
             Snapshot { monitors, workspaces }
         },
         |snap: Snapshot| {
@@ -112,5 +113,8 @@ pub fn push() {
             .map(|w| Ws { id: w.0 as i32, active: w.0 == active, urgent: urgent.contains(&w.0) }).collect();
         ws.sort_by_key(|w| w.id);
         island.global::<crate::Ui>().set_workspaces(model(ws));
+        // L'accueil : seulement sur un bureau sans fenêtre.
+        let empty = snap.workspaces.iter().find(|w| w.0 == active).is_none_or(|w| w.2 == 0);
+        crate::shell::home(&name, empty && active > 0);
     }
 }

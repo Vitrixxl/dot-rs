@@ -1,0 +1,39 @@
+// L'accueil : sur un bureau vide, les applis de Dot arrivent l'une après l'autre, comme sur Nothing OS.
+import { Theme, Icon, Caps } from "common.slint";
+
+export component Home inherits Window {
+    background: transparent;
+    in property <bool> shown;
+    callback open(string);
+    property <[{icon: string, label: string, id: string}]> apps: [
+        { icon: "folder", label: "FILES", id: "files" },
+        { icon: "edit_note", label: "NOTES", id: "notes" },
+        { icon: "package_2", label: "PACKAGES", id: "packages" },
+        { icon: "monitoring", label: "MONITOR", id: "monitor" },
+        { icon: "apps", label: "APPS", id: "launcher" },
+        { icon: "tune", label: "CONTROL", id: "control" },
+    ];
+    property <length> cell: 104px;
+    for a[i] in root.apps: tile := Rectangle {
+        // 0 : caché ; 1 : à sa place. Chacun part un peu après le précédent ; en partant, tous ensemble.
+        property <float> p: root.shown ? 1 : 0;
+        animate p { duration: root.shown ? 520ms : 180ms; delay: root.shown ? 90ms + i * 55ms : 0; easing: root.shown ? cubic-bezier(0.34, 1.4, 0.64, 1) : ease-in; }
+        x: (root.width - root.apps.length * root.cell) / 2 + i * root.cell;
+        y: (root.height - 110px) / 2 + 18px * (1 - p);
+        width: root.cell; height: 110px;
+        opacity: min(1, max(0, self.p));
+        visible: self.opacity > 0.01;
+        disc := Rectangle {
+            property <length> size: 72px * (0.6 + 0.4 * max(0, tile.p));
+            x: (parent.width - self.width) / 2; y: 8px + (72px - self.size) / 2;
+            width: self.size; height: self.size;
+            border-radius: self.width / 2;
+            background: ta.pressed ? Theme.fg : ta.has-hover ? Theme.card-hi : Theme.card;
+            border-width: 1px; border-color: Theme.line;
+            animate background { duration: Theme.fast; }
+            Icon { name: a.icon; size: 30px * max(0.4, tile.p); fill: ta.has-hover; color: ta.pressed ? Theme.bg : Theme.fg; }
+            ta := TouchArea { mouse-cursor: pointer; clicked => { root.open(a.id); } }
+        }
+        Caps { y: 90px; x: 0; width: parent.width; horizontal-alignment: center; text: a.label; color: ta.has-hover ? Theme.fg : Theme.dim; }
+    }
+}
