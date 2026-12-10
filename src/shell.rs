@@ -251,7 +251,7 @@ fn command(args: &[&str]) -> String {
         ["shot", "take", mode] => crate::shot::take(mode, false),
         ["shot", "done", x, y, w, h] => crate::shot::done_ipc(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0), w.parse().unwrap_or(0.0), h.parse().unwrap_or(0.0)),
         ["island", "phone", on] => each(|u| u.set_phone(*on == "true")),
-        ["island", app @ ("notes" | "files" | "packages" | "monitor" | "hello")] => {
+        ["island", app @ ("notes" | "agenda" | "files" | "packages" | "monitor" | "hello")] => {
             close();
             crate::apps::open(app);
         }
