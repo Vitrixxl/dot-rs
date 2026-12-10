@@ -155,6 +155,7 @@ pub fn run() -> Result<()> {
 
     while !state.exit {
         slint::platform::update_timers_and_animations();
+        crate::lock::poll(&mut state, &qh);
         state.sync(&qh);
         state.render(&qh);
         for w in state.wallpapers.iter_mut() {
@@ -481,7 +482,7 @@ impl WindowHandler for State {
 
 impl SessionLockHandler for State {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
-        crate::shell::session_locked();
+        crate::lock::session_locked(self);
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         self.lock = None;

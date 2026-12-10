@@ -86,6 +86,16 @@ export global Ui {
     callback clip-search(string); callback clip-pick(int); callback clip-delete(int);
     callback power(string); // lock | sleep | logout | restart | shutdown
     callback pill(length, length, length, length); // la zone qui prend la souris
+
+    // Verrouillage : le mot de passe reste côté Rust, on n'en montre que la longueur.
+    in property <string> long-date; // « WEDNESDAY 10 DECEMBER »
+    in property <image> grid-tile; // un point du motif de fond, répété
+    in property <int> lock-count;
+    in property <bool> lock-busy;
+    in property <bool> lock-failed;
+    in property <bool> lock-leaving;
+    in property <length> lock-shake;
+    callback lock-key(string, bool); // texte, Ctrl
 }
 
 // ── Petites pièces ──────────────────────────────────────────────────────────
@@ -892,3 +902,65 @@ export component Island inherits Window {
     }
 }
 
+
+// Verrouillage : l'heure en points, et on tape. Rien d'autre.
+export component Lock inherits Window {
+    background: Theme.bg;
+    property <float> shown: 0;
+    init => { shown = 1; scope.focus(); }
+    animate shown { duration: Theme.slow; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+    scope := FocusScope {
+        key-pressed(e) => { Ui.lock-key(e.text, e.modifiers.control); accept }
+    }
+    Rectangle {
+        opacity: Ui.lock-leaving ? 0 : root.shown;
+        animate opacity { duration: Theme.slow; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+        Image {
+            width: 100%; height: 100%;
+            source: Ui.grid-tile;
+            horizontal-tiling: repeat; vertical-tiling: repeat;
+        }
+        VerticalLayout {
+            y: (root.height - self.preferred-height) / 2 - 60px;
+            height: self.preferred-height;
+            spacing: 44px;
+            alignment: center;
+            HorizontalLayout { alignment: center; DotClock { pitch: 17; } }
+            Caps { horizontal-alignment: center; text: Ui.long-date; font-size: 13px; letter-spacing: 3px; }
+        }
+        // Le mot de passe : un point par caractère.
+        field := Rectangle {
+            property <length> dots-w: Ui.lock-count > 0 ? Ui.lock-count * 8px + (Ui.lock-count - 1) * 8px : 0;
+            width: max(220px, dots-w + 56px);
+            animate width { duration: Theme.med; easing: ease-out; }
+            height: 52px;
+            x: (root.width - self.width) / 2 + Ui.lock-shake;
+            animate x { duration: 60ms; }
+            y: root.height * 0.84 - self.height;
+            border-radius: 26px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Ui.lock-failed ? Theme.red : Theme.line;
+            animate border-color { duration: Theme.med; }
+            Rectangle {
+                x: round((field.width - field.dots-w) / 2 / 1phx) * 1phx;
+                animate x { duration: Theme.med; easing: ease-out; }
+                y: (field.height - 8px) / 2;
+                for i in Ui.lock-count: Rectangle {
+                    x: i * 16px; width: 8px; height: 8px; border-radius: 4px;
+                    background: Ui.lock-busy ? Theme.dim : Theme.fg;
+                }
+            }
+            if Ui.lock-count == 0: Caps {
+                text: Ui.lock-failed ? "WRONG PASSWORD" : "TYPE TO UNLOCK";
+                color: Ui.lock-failed ? Theme.red : Theme.faint;
+            }
+        }
+        if Ui.laptop: HorizontalLayout {
+            y: root.height - 36px - 12px; height: 12px;
+            alignment: center; spacing: 10px;
+            VerticalLayout { alignment: center; DotBar { width: 64px; value: Ui.battery; } }
+            Caps { text: round(Ui.battery * 100) + "%"; }
+        }
+    }
+}

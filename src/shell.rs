@@ -25,6 +25,7 @@ pub struct Shell {
     pub focused: String,
     pub digits: [Vec<DotSlot>; 4],
     pub date: String,
+    pub long_date: String,
     pub settings: Settings,
 }
 
@@ -51,6 +52,7 @@ pub fn each(f: impl Fn(&Ui)) {
     for i in islands {
         f(&i.global::<Ui>());
     }
+    crate::lock::each_lock(&f);
 }
 
 /// Un modèle Slint fait d'une liste Rust.
@@ -193,9 +195,6 @@ pub fn apply() {
     crate::svc::opened(&mode, &page);
 }
 
-pub fn session_locked() {
-    crate::apps::packages::forget_password();
-}
 
 fn command(args: &[&str]) -> String {
     match args {
@@ -205,6 +204,7 @@ fn command(args: &[&str]) -> String {
         ["island", "power"] => toggle("power", ""),
         ["island", "clipboard"] => toggle("clipboard", ""),
         ["island", "close"] => close(),
+        ["lock", "lock"] => crate::lock::lock(),
         ["island", "phone", on] => each(|u| u.set_phone(*on == "true")),
         ["island", app @ ("notes" | "files" | "packages" | "monitor" | "hello")] => {
             close();

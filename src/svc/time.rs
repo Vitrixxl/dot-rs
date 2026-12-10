@@ -16,6 +16,7 @@ pub fn local() -> (i32, u32, u32, u32, u32, u32, u32) {
 }
 
 pub const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+pub const LONG_DAYS: [&str; 7] = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
 pub const MONTHS: [&str; 12] = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
 
 thread_local! {
@@ -35,7 +36,8 @@ fn tick() {
         }
     });
     let date = format!("{} {:02} {}", DAYS[wd as usize], d, MONTHS[mo as usize - 1]);
-    with(|sh| sh.date = date);
+    let long = format!("{} {:02} {}", LONG_DAYS[wd as usize], d, MONTHS[mo as usize - 1]);
+    with(|sh| { sh.date = date; sh.long_date = long; });
     push();
     crate::svc::agenda::push();
     // Le prochain changement de minute.
@@ -45,13 +47,14 @@ fn tick() {
 }
 
 pub fn push() {
-    let (d, date) = with(|s| (s.digits.clone(), s.date.clone()));
+    let (d, date, long) = with(|s| (s.digits.clone(), s.date.clone(), s.long_date.clone()));
     each(|u| {
         u.set_d0(model(d[0].clone()));
         u.set_d1(model(d[1].clone()));
         u.set_d2(model(d[2].clone()));
         u.set_d3(model(d[3].clone()));
         u.set_date(date.as_str().into());
+        u.set_long_date(long.as_str().into());
     });
 }
 

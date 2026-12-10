@@ -3,6 +3,7 @@ mod apps;
 mod clock;
 mod icons;
 mod lock;
+mod pam;
 mod svc;
 mod hypr;
 mod ipc;
