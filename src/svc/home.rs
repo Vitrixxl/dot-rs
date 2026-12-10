@@ -47,12 +47,19 @@ pub fn refresh() {
                 let lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty()).take(4).collect();
                 (title, lines.join("\n"))
             }).unwrap_or_default();
+            let mut recent: Vec<(SystemTime, String)> = std::fs::read_dir(&notes).into_iter().flatten().flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
+                .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path().file_stem()?.to_string_lossy().into_owned())))
+                .collect();
+            recent.sort_by(|a, b| b.0.cmp(&a.0));
+            let recent: Vec<String> = recent.into_iter().take(3).map(|r| r.1).collect();
             let dl = newest(&home().join("Downloads"), None)
                 .map(|(p, t)| (p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), ago(t)))
                 .unwrap_or_default();
-            (note, dl)
+            (note, dl, recent)
         },
-        |((title, text), (name, when))| each(|u| {
+        |((title, text), (name, when), recent)| each(|u| {
+            u.set_recent_notes(crate::shell::model(recent.iter().map(|r| r.as_str().into()).collect()));
             u.set_note_title(title.as_str().into());
             u.set_note_text(text.as_str().into());
             u.set_download(name.as_str().into());
@@ -60,6 +67,7 @@ pub fn refresh() {
         }),
     );
     sample();
+    push_day();
 }
 
 fn sample() {
@@ -87,5 +95,58 @@ pub fn sampling(on: bool) {
         } else if !on {
             *t = None;
         }
+    });
+}
+
+thread_local! {
+    static DAY: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+fn notes_dir() -> PathBuf {
+    std::env::var("DOT_NOTES").map(PathBuf::from).unwrap_or(home().join("Documents/Notes"))
+}
+
+/// Le jour montré par l'agenda de l'accueil.
+fn push_day() {
+    let (label, rows) = crate::svc::agenda::day(DAY.with(|d| d.get()));
+    each(|u| {
+        u.set_home_day_label(label.as_str().into());
+        u.set_home_events(crate::shell::model(rows.clone()));
+    });
+}
+
+pub fn wire(ui: &crate::Ui) {
+    ui.on_home_day_shift(|d| {
+        DAY.with(|c| c.set((c.get() + d as i64).clamp(-30, 365)));
+        push_day();
+    });
+    // Une note écrite depuis l'accueil : son titre, ce qu'on a tapé (40 caractères au plus).
+    ui.on_home_note_add(|text| {
+        let text = text.trim().to_string();
+        background(
+            move || {
+                let dir = notes_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let base: String = text.chars().filter(|c| !"/\\\n".contains(*c)).take(40).collect::<String>().trim().trim_start_matches('.').to_string();
+                let base = if base.is_empty() { "Untitled".to_string() } else { base };
+                let mut name = base.clone();
+                let mut n = 1;
+                while dir.join(format!("{name}.md")).exists() {
+                    n += 1;
+                    name = format!("{base} {n}");
+                }
+                let (y, mo, d, ..) = crate::svc::time::local();
+                std::fs::write(dir.join(format!("{name}.md")), format!("---\ncreated: {y}-{mo:02}-{d:02}\n---\n\n{text}\n")).ok()
+            },
+            |_| refresh(),
+        );
+    });
+    ui.on_home_note_open(|title| {
+        // Notes rouvre sa dernière page : on la désigne avant de l'ouvrir.
+        let state = crate::shell::state_dir().join("notes.json");
+        let mut v: serde_json::Value = std::fs::read(&state).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::json!({ "vim": true }));
+        v["last"] = serde_json::Value::String(title.to_string());
+        let _ = std::fs::write(&state, serde_json::to_vec(&v).unwrap_or_default());
+        crate::apps::open("notes");
     });
 }

@@ -75,6 +75,44 @@ pub fn push() {
     each(|u| u.set_agenda(model(rows.clone())));
 }
 
+/// Les événements d'un jour (`offset` jours après aujourd'hui) et son nom : « TODAY », « TOMORROW », « SAT 12 DEC ».
+pub fn day(offset: i64) -> (String, Vec<Event>) {
+    let path = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/dot-drop/agenda.json");
+    let events: Vec<Value> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let (y, mo, d, _, _, _, _) = local();
+    let n = days_from_civil(y as i64, mo as i64, d as i64) + offset;
+    let date = ymd(n);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let mut list: Vec<&Value> = events.iter().filter(|e| {
+        let (f, l) = (e["first"].as_str().unwrap_or(""), e["last"].as_str().unwrap_or(""));
+        f <= date.as_str() && date.as_str() <= if l.is_empty() { f } else { l }
+    }).collect();
+    list.sort_by(|a, b| b["allDay"].as_bool().cmp(&a["allDay"].as_bool()).then(a["begin"].as_i64().cmp(&b["begin"].as_i64())));
+    let rows = list.iter().map(|e| {
+        let all = e["allDay"].as_bool().unwrap_or(false);
+        let color = e["color"].as_str().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
+        let (b, en) = (e["begin"].as_i64().unwrap_or(0), e["end"].as_i64().unwrap_or(0));
+        Event {
+            when: if all { "ALL DAY".into() } else { format!("{}–{}", hhmm(b), hhmm(en)).into() },
+            title: e["title"].as_str().unwrap_or("").into(),
+            place: e["place"].as_str().unwrap_or("").split(['\n', ',']).next().unwrap_or("").to_uppercase().into(),
+            has_color: color.is_some(),
+            color: slint::Color::from_argb_encoded(0xff00_0000 | color.unwrap_or(0)),
+            current: !all && b <= now && now < en,
+        }
+    }).collect();
+    let wd = (n + 4).rem_euclid(7) as usize; // le 1er janvier 1970 était un jeudi
+    let (_, m, dd) = { let s = ymd(n); (0, s[5..7].parse::<usize>().unwrap_or(1), s[8..10].to_string()) };
+    let months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let label = match offset {
+        0 => "TODAY".to_string(),
+        1 => "TOMORROW".to_string(),
+        -1 => "YESTERDAY".to_string(),
+        _ => format!("{} {} {}", DAYS[wd], dd, months[m - 1]),
+    };
+    (label, rows)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

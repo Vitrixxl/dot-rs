@@ -139,7 +139,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
                 namespace: "dot-home",
                 layer: Layer::Bottom,
                 anchor: Anchor::empty(),
-                size: (640, 480),
+                size: (640, 640),
                 exclusive: 0,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
@@ -153,6 +153,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
             app => { crate::apps::open(app); }
         });
         crate::svc::wire(&hui);
+        crate::svc::home::wire(&hui);
         if let Some(a) = adapter(home.window()) {
             let w = home.as_weak();
             *a.on_scale.borrow_mut() = Some(Box::new(move |k| if let Some(h) = w.upgrade() { h.global::<Ui>().set_dpr(k) }));
@@ -267,8 +268,9 @@ pub fn home(name: &str, shown: bool) {
         if ui.get_home_shown() != shown {
             ui.set_home_shown(shown);
             if let Some(a) = adapter(h.window()) {
-                // Caché, il laisse passer la souris jusqu'au fond.
+                // Caché, il laisse passer la souris jusqu'au fond ; montré, on peut y écrire une note.
                 a.set_input(if shown { None } else { Some([0, 0, 0, 0]) });
+                a.set_keyboard(if shown { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None });
             }
             if shown {
                 crate::svc::home::refresh();
