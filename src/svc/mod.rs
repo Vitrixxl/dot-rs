@@ -15,6 +15,7 @@ pub mod network;
 pub mod notify;
 pub mod power;
 pub mod time;
+pub mod tray;
 
 /// Exécute sur la boucle principale (depuis un autre fil).
 pub fn main_thread(f: impl FnOnce() + Send + 'static) {
@@ -63,6 +64,7 @@ pub fn start() {
     bluetooth::start();
     notify::start();
     agenda::start();
+    tray::start();
 }
 
 /// Un nouvel îlot : lui donner tout ce qu'on sait déjà.
@@ -76,6 +78,7 @@ pub fn refresh_all() {
     bluetooth::push();
     notify::push();
     agenda::push();
+    tray::push();
 }
 
 pub fn wire(ui: &Ui) {
@@ -87,6 +90,7 @@ pub fn wire(ui: &Ui) {
     notify::wire(ui);
     launcher::wire(ui);
     clip::wire(ui);
+    tray::wire(ui);
 }
 
 /// Le panneau a changé de vue : charger ce qu'elle montre, arrêter ce qui ne sert plus.
@@ -99,6 +103,7 @@ pub fn opened(mode: &str, page: &str) {
     network::scanning(mode == "control" && (page == "wifi" || page == "main"));
     bluetooth::scanning(mode == "control" && (page == "bluetooth" || page == "main"), page == "bluetooth");
     audio::detailed(mode == "control" && page == "sound");
+    tray::opened(mode, page);
 }
 
 pub fn command(args: &[&str]) -> Option<String> {
@@ -110,6 +115,7 @@ pub fn command(args: &[&str]) -> Option<String> {
         ["volume", "up"] => audio::step(0.05),
         ["volume", "down"] => audio::step(-0.05),
         ["volume", "mute"] => audio::toggle_mute(),
+        ["tray", rest @ ..] => return tray::command(rest),
         _ => return None,
     }
     Some("ok".into())

@@ -7,6 +7,7 @@ export struct DotSlot { c: float, r: float, on: bool }
 export struct Notif { id: int, app: string, summary: string, body: string, image: image, has-image: bool, icon: image, has-icon: bool, critical: bool, actions: [string], action-ids: [string] }
 export struct Event { when: string, title: string, place: string, color: color, has-color: bool, current: bool }
 export struct TrayItem { icon: image, title: string }
+export struct MenuEntry { label: string, enabled: bool, separator: bool, check: string, sub: bool }
 export struct Net { name: string, strength: float, connected: bool, known: bool, secure: bool, busy: bool }
 export struct Dev { name: string, icon: string, sub: string, connected: bool }
 export struct Node { id: int, label: string, icon: string, current: bool }
@@ -60,6 +61,9 @@ export global Ui {
     in property <bool> has-player; in property <string> track; in property <string> artist;
     in property <image> art; in property <bool> has-art;
     in property <[TrayItem]> tray;
+    // Le menu d'un élément de la zone de notification, un niveau à la fois.
+    in property <[MenuEntry]> tray-menu; in property <bool> tray-menu-shown; in property <int> tray-menu-item: -1;
+    in property <string> tray-menu-title; in property <bool> tray-menu-nested; in-out property <int> tray-menu-sel: -1;
     in property <[Net]> networks;
     in property <string> sharing;
     in property <[QrDot]> qr; in property <int> qr-size; in property <bool> share-failed;
@@ -79,6 +83,7 @@ export global Ui {
     callback set-brightness(float); callback set-volume(float); callback toggle-mute();
     callback media(string); // previous | toggle | next
     callback tray-click(int, bool); // index, clic droit
+    callback tray-menu-click(int); callback tray-menu-back(); callback tray-menu-move(int, int); // sélection, sens
     callback clear-notifications(); callback activate(int); callback dismiss(int); callback invoke(int, string);
     callback wifi-click(string); callback wifi-psk(string, string); callback share(string);
     callback bt-click(int); callback sink(int); callback source(int); callback stream-volume(int, float); callback stream-mute(int);
@@ -514,6 +519,73 @@ component ClipboardView inherits SearchView {
 
 // ── Le centre de contrôle ───────────────────────────────────────────────────
 
+// Le menu d'un élément de la zone de notification : flèches, Entrée, Échap (ou ← pour remonter).
+component TrayMenu inherits Rectangle {
+    border-radius: 20px;
+    background: Theme.card;
+    function reveal(y: length, h: length) {
+        if (y + flick.content-y < 0) { flick.content-y = -y; }
+        if (y + h + flick.content-y > flick.height) { flick.content-y = flick.height - y - h; }
+    }
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow || e.text == Key.Backtab) { Ui.tray-menu-move(Ui.tray-menu-sel, -1); return accept; }
+            if (e.text == Key.DownArrow || e.text == Key.Tab) { Ui.tray-menu-move(Ui.tray-menu-sel, 1); return accept; }
+            if (e.text == Key.Return || e.text == " " || e.text == Key.RightArrow) {
+                if (Ui.tray-menu-sel >= 0 && (e.text != Key.RightArrow || Ui.tray-menu[Ui.tray-menu-sel].sub)) { Ui.tray-menu-click(Ui.tray-menu-sel); }
+                return accept;
+            }
+            if (e.text == Key.Escape || e.text == Key.LeftArrow || e.text == Key.Backspace) { Ui.tray-menu-back(); return accept; }
+            reject
+        }
+    }
+    VerticalLayout {
+        padding: 6px; spacing: 2px;
+        HorizontalLayout {
+            height: 30px; padding-left: 10px; padding-right: 4px; spacing: 8px;
+            if Ui.tray-menu-nested: Icon {
+                name: "arrow_back"; size: 15px; color: bta.has-hover ? Theme.fg : Theme.dim;
+                bta := TouchArea { clicked => { Ui.tray-menu-back(); } }
+            }
+            Caps { text: Ui.tray-menu-title; overflow: elide; horizontal-stretch: 1; }
+            if !Ui.tray-menu-nested: Icon {
+                name: "close"; size: 15px; width: 26px; color: xta.has-hover ? Theme.fg : Theme.dim;
+                xta := TouchArea { clicked => { Ui.tray-menu-back(); } }
+            }
+        }
+        if Ui.tray-menu.length == 0: Caps { text: "EMPTY"; color: Theme.faint; height: 30px; horizontal-alignment: center; }
+        flick := Flickable {
+            height: min(list.preferred-height, 300px);
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                for m[i] in Ui.tray-menu: Rectangle {
+                    property <bool> on: Ui.tray-menu-sel == i;
+                    changed on => { if (self.on) { root.reveal(self.y, self.height); } }
+                    height: m.separator ? 9px : 34px;
+                    border-radius: 12px;
+                    background: on ? Theme.card-hi : transparent;
+                    animate background { duration: Theme.fast; }
+                    if m.separator: Rectangle { x: 12px; y: 4px; width: parent.width - 24px; height: 1px; background: Theme.faint; }
+                    if !m.separator: HorizontalLayout {
+                        padding-left: 12px; padding-right: 10px; spacing: 10px;
+                        if m.check != "": Icon { name: m.check; size: 16px; fill: true; color: m.enabled ? Theme.fg : Theme.faint; }
+                        Text {
+                            text: m.label; overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
+                            font-family: Theme.sans; font-size: 13px; color: m.enabled ? Theme.fg : Theme.faint;
+                        }
+                        if m.sub: Icon { name: "chevron_right"; size: 16px; color: Theme.dim; }
+                    }
+                    if !m.separator && m.enabled: TouchArea {
+                        changed has-hover => { if (self.has-hover) { Ui.tray-menu-sel = i; } }
+                        clicked => { Ui.tray-menu-click(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component ControlMain inherits VerticalLayout {
     spacing: 12px;
     Rectangle { height: 14px; } // la place des points de la barre
@@ -623,7 +695,7 @@ component ControlMain inherits VerticalLayout {
         spacing: 6px; alignment: start;
         for t[i] in Ui.tray: Rectangle {
             width: 36px; height: 36px; border-radius: 18px;
-            background: tta.has-hover ? Theme.card-hi : Theme.card;
+            background: tta.has-hover || (Ui.tray-menu-shown && Ui.tray-menu-item == i) ? Theme.card-hi : Theme.card;
             Image { width: 18px; height: 18px; source: t.icon; }
             tta := TouchArea {
                 pointer-event(e) => {
@@ -632,6 +704,8 @@ component ControlMain inherits VerticalLayout {
             }
         }
     }
+
+    if Ui.tray-menu-shown: TrayMenu {}
 
     HorizontalLayout {
         padding-top: 6px;
@@ -812,6 +886,8 @@ export component Island inherits Window {
         if (view == "power") { power.sel = 0; power.focus(); }
         if (view == "control" || view == "idle") { scope.focus(); }
     }
+    property <bool> tray-menu: Ui.tray-menu-shown;
+    changed tray-menu => { if (!tray-menu && view == "control") { scope.focus(); } }
     function lerp(a: length, b: length) -> length { return a + (b - a) * dock; }
 
     // La barre : les espaces, l'heure, l'état.
