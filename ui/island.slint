@@ -166,10 +166,13 @@ export component DotClock {
 component EqBars {
     in property <bool> playing;
     width: 13px; height: 12px;
+    // Un temps toutes les 240 ms ; chaque barre lit sa hauteur dans la suite, décalée des autres.
+    property <int> beat;
+    Timer { interval: 240ms; running: root.playing; triggered => { root.beat += 1; } }
     for i in 3: Rectangle {
         x: i * 5px;
-        property <length> h: root.playing ? 12px : 4px;
-        animate h { duration: [520ms, 680ms, 590ms][i]; easing: ease-in-out; iteration-count: -1; direction: alternate; }
+        property <length> h: root.playing ? [12px, 5px, 9px, 4px, 11px, 7px, 3px, 10px][Math.mod(root.beat * (i + 1) + i * 3, 8)] : 4px;
+        animate h { duration: 220ms; easing: ease-in-out; }
         y: (12px - h) / 2;
         width: 3px; height: h; border-radius: 1.5px;
         background: Theme.fg;
