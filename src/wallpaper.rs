@@ -16,6 +16,7 @@ use crate::wl::State;
 const STEP: f32 = 24.0; // d'un point à l'autre, en points logiques
 const DOT: f32 = 2.8; // rayon
 const REACH: f32 = 180.0; // portée de la lumière
+const PUSH: f32 = 9.0; // de combien le curseur écarte les points les plus proches
 const BASE: f32 = 66.0; // gris des points (#424246)
 
 pub struct Wallpaper {
@@ -27,6 +28,7 @@ pub struct Wallpaper {
     size: (usize, usize),
     buffer: Option<Buffer>,
     mask: Vec<u8>,
+    grid: (f32, f32, f32, f32), // origine x, y, pas, rayon (pixels)
     cursor: Option<(f32, f32)>,
     lit: Option<[usize; 4]>, // le carré éclairé au dernier dessin
     glow: f32,
@@ -57,6 +59,7 @@ impl Wallpaper {
             size: (0, 0),
             buffer: None,
             mask: Vec::new(),
+            grid: (0.0, 0.0, 1.0, 1.0),
             cursor: None,
             lit: None,
             glow: 0.0,
@@ -74,6 +77,13 @@ impl Wallpaper {
     }
 
     pub fn configure(&mut self, size: (u32, u32)) {
+        // DOT_WALL_CURSOR=x,y : un curseur fixe, pour regarder l'effet sans souris (banc d'essai).
+        if let Some((x, y)) = std::env::var("DOT_WALL_CURSOR").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse::<f32>().unwrap_or(0.0), b.parse::<f32>().unwrap_or(0.0)))) {
+            let k = self.k();
+            self.cursor = Some((x * k, y * k));
+            self.target = 1.0;
+            self.moved = true;
+        }
         self.logical = size;
         self.configured = true;
         self.resize();
@@ -103,6 +113,7 @@ impl Wallpaper {
         let (step, r) = (STEP * k, DOT * k);
         let ox = ((self.logical.0 as f32 % STEP) / 2.0).floor() * k;
         let oy = ((self.logical.1 as f32 % STEP) / 2.0).floor() * k;
+        self.grid = (ox, oy, step, r);
         let mut cy = oy;
         while cy <= h as f32 + r {
             let mut cx = ox;
@@ -194,20 +205,38 @@ impl Wallpaper {
         if let Some([x0, y0, x1, y1]) = area {
             let (cx, cy) = self.cursor.unwrap_or((-1e6, -1e6));
             let glow = self.glow;
-            for y in y0..y1 {
-                let row = y * w;
-                let dy = y as f32 + 0.5 - cy;
-                for x in x0..x1 {
-                    let m = self.mask[row + x];
-                    if m == 0 {
-                        px[row + x] = 0;
-                        continue;
+            if self.full {
+                // Tout l'écran : l'image fixe des points.
+                for y in y0..y1 {
+                    let row = y * w;
+                    for x in x0..x1 {
+                        let c = (BASE * self.mask[row + x] as f32 / 255.0) as u32;
+                        px[row + x] = 0xff00_0000 | c << 16 | c << 8 | c;
                     }
-                    let d = ((x as f32 + 0.5 - cx).powi(2) + dy * dy).sqrt() / reach;
-                    let light = falloff(d) * glow;
-                    let v = BASE + (242.0 - BASE) * light;
-                    let c = (v * m as f32 / 255.0) as u32;
-                    px[row + x] = 0xff00_0000 | c << 16 | c << 8 | c;
+                }
+            } else {
+                // Autour du curseur : chaque point s'éclaire et s'écarte, selon sa distance.
+                for y in y0..y1 {
+                    px[y * w + x0..y * w + x1].fill(0xff00_0000);
+                }
+                let (ox, oy, step, r) = self.grid;
+                let push = PUSH * k;
+                let i0 = (((x0 as f32 - ox - r - push) / step).floor().max(0.0)) as i32;
+                let i1 = ((x1 as f32 - ox + r + push) / step).ceil() as i32;
+                let j0 = (((y0 as f32 - oy - r - push) / step).floor().max(0.0)) as i32;
+                let j1 = ((y1 as f32 - oy + r + push) / step).ceil() as i32;
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let (bx, by) = (ox + i as f32 * step, oy + j as f32 * step);
+                        let (vx, vy) = (bx - cx, by - cy);
+                        let dist = (vx * vx + vy * vy).sqrt();
+                        let d = dist / reach;
+                        let light = falloff(d) * glow;
+                        let m = if d < 1.0 { push * (1.0 - d).powi(2) * glow / dist.max(1.0) } else { 0.0 };
+                        let (dx, dy) = (bx + vx * m, by + vy * m);
+                        let v = BASE + (242.0 - BASE) * light;
+                        circle(px, w, [x0, y0, x1, y1], dx, dy, r, v);
+                    }
                 }
             }
             let s = self.layer.wl_surface();
@@ -224,6 +253,25 @@ impl Wallpaper {
         s.frame(qh, smithay_client_toolkit::compositor::FrameCallbackData(s.clone()));
         self.frame_pending = true;
         s.commit();
+    }
+}
+
+/// Un point anticrénelé de gris `v`, limité à la zone repeinte.
+fn circle(px: &mut [u32], w: usize, [x0, y0, x1, y1]: [usize; 4], cx: f32, cy: f32, r: f32, v: f32) {
+    let (xa, xb) = (((cx - r - 1.0).max(x0 as f32)) as usize, ((cx + r + 1.0).max(0.0) as usize).min(x1));
+    let (ya, yb) = (((cy - r - 1.0).max(y0 as f32)) as usize, ((cy + r + 1.0).max(0.0) as usize).min(y1));
+    for y in ya..yb {
+        for x in xa..xb {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let a = (r + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let c = (v * a) as u32;
+                let p = &mut px[y * w + x];
+                if c > (*p & 0xff) {
+                    *p = 0xff00_0000 | c << 16 | c << 8 | c;
+                }
+            }
+        }
     }
 }
 

@@ -61,13 +61,16 @@ export component Greeter inherits Window {
         }
 
         // Le mot de passe : un point par caractère.
+        // Une seule valeur animée, la largeur des points : la taille du champ, son centrage et la place
+        // des points en découlent à chaque image, donc tout bouge ensemble.
         field := Rectangle {
             property <length> dots-w: root.count > 0 ? root.count * 8px + (root.count - 1) * 8px : 0;
+            animate dots-w { duration: Theme.med; easing: ease-out; }
+            property <length> shake: root.shake;
+            animate shake { duration: 60ms; }
             width: max(240px, dots-w + 56px);
-            animate width { duration: Theme.med; easing: ease-out; }
             height: 52px;
-            x: (root.width - self.width) / 2 + root.shake;
-            animate x { duration: 60ms; }
+            x: (root.width - self.width) / 2 + self.shake;
             y: root.height * 0.86 - self.height;
             border-radius: 26px;
             background: Theme.surface;
@@ -75,8 +78,7 @@ export component Greeter inherits Window {
             border-color: root.failed ? Theme.red : Theme.line;
             animate border-color { duration: Theme.med; }
             Rectangle {
-                x: round((field.width - field.dots-w) / 2 / 1phx) * 1phx;
-                animate x { duration: Theme.med; easing: ease-out; }
+                x: (field.width - field.dots-w) / 2;
                 y: (field.height - 8px) / 2; height: 8px;
                 for i in root.count: Rectangle {
                     x: i * 16px; y: 0; width: 8px; height: 8px; border-radius: 4px;

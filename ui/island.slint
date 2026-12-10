@@ -1014,13 +1014,16 @@ export component Lock inherits Window {
             Caps { horizontal-alignment: center; text: Ui.long-date; font-size: 13px; letter-spacing: 3px; }
         }
         // Le mot de passe : un point par caractère.
+        // Une seule valeur animée, la largeur des points : la taille du champ, son centrage et la place
+        // des points en découlent à chaque image, donc tout bouge ensemble.
         field := Rectangle {
             property <length> dots-w: Ui.lock-count > 0 ? Ui.lock-count * 8px + (Ui.lock-count - 1) * 8px : 0;
+            animate dots-w { duration: Theme.med; easing: ease-out; }
+            property <length> shake: Ui.lock-shake;
+            animate shake { duration: 60ms; }
             width: max(220px, dots-w + 56px);
-            animate width { duration: Theme.med; easing: ease-out; }
             height: 52px;
-            x: (root.width - self.width) / 2 + Ui.lock-shake;
-            animate x { duration: 60ms; }
+            x: (root.width - self.width) / 2 + self.shake;
             y: root.height * 0.84 - self.height;
             border-radius: 26px;
             background: Theme.surface;
@@ -1028,8 +1031,7 @@ export component Lock inherits Window {
             border-color: Ui.lock-failed ? Theme.red : Theme.line;
             animate border-color { duration: Theme.med; }
             Rectangle {
-                x: round((field.width - field.dots-w) / 2 / (1px / Ui.dpr)) * (1px / Ui.dpr);
-                animate x { duration: Theme.med; easing: ease-out; }
+                x: (field.width - field.dots-w) / 2;
                 y: (field.height - 8px) / 2; height: 8px;
                 for i in Ui.lock-count: Rectangle {
                     x: i * 16px; y: 0; width: 8px; height: 8px; border-radius: 4px;
