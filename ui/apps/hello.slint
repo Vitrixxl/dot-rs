@@ -1,0 +1,12 @@
+import { Theme, Icon, Caps, IconButton } from "../common.slint";
+export component HelloWindow inherits Window {
+    title: "Hello";
+    background: Theme.bg;
+    preferred-width: 600px; preferred-height: 400px;
+    VerticalLayout {
+        alignment: center; spacing: 12px;
+        Icon { name: "wifi"; size: 40px; }
+        Text { text: "Hello from Dot"; font-family: Theme.sans; font-size: 20px; color: Theme.fg; horizontal-alignment: center; }
+        HorizontalLayout { alignment: center; IconButton { icon: "close"; size: 40px; } }
+    }
+}

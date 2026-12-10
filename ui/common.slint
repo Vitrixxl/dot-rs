@@ -1,0 +1,126 @@
+// Le vocabulaire de Dot : couleurs, polices, et les petites pièces qui reviennent partout.
+import "fonts/DotoRound.ttf";
+import "fonts/MaterialDot.ttf";
+import "fonts/MaterialDotFill.ttf";
+
+export global Theme {
+    out property <color> bg: #000000;
+    out property <color> surface: #0d0d0e;
+    out property <color> card: #1a1a1c;
+    out property <color> card-hi: #262629;
+    out property <color> line: #232326;
+    out property <color> fg: #f2f2f2;
+    out property <color> dim: #8c8c90;
+    out property <color> faint: #47474b;
+    out property <color> red: #d71921;
+    out property <string> dot: "Dot Matrix";
+    out property <string> mono: "Geist Mono";
+    out property <string> sans: "Geist";
+    out property <string> icons: "Dot Icons";
+    out property <string> icons-fill: "Dot Icons Fill";
+    // Durées : vite, moyen, lent.
+    out property <duration> fast: 160ms;
+    out property <duration> med: 300ms;
+    out property <duration> slow: 460ms;
+}
+
+// Glyphe Material Symbols, trait fin ; fill: true pour la version pleine.
+export component Icon inherits Text {
+    in property <string> name;
+    in property <length> size: 20px;
+    in property <bool> fill;
+    text: name;
+    font-family: fill ? Theme.icons-fill : Theme.icons;
+    font-size: size;
+    color: Theme.fg;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    animate color { duration: Theme.fast; }
+}
+
+// Petites capitales en mono : l'étiquette de l'interface.
+export component Caps inherits Text {
+    font-family: Theme.mono;
+    font-size: 10px;
+    letter-spacing: 1.4px;
+    color: Theme.dim;
+    vertical-alignment: center;
+    // Slint n'a pas de petites capitales : le texte est mis en majuscules par celui qui l'écrit.
+}
+
+export component Mono inherits Text {
+    font-family: Theme.mono;
+    font-size: 12px;
+    color: Theme.fg;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+}
+
+// Texte en points, ronds (Doto, instance wght 850 ROND 100).
+export component DotText inherits Text {
+    font-family: Theme.dot;
+    color: Theme.fg;
+    vertical-alignment: center;
+}
+
+// Bouton rond : blanc plein quand il est actif.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 32px;
+    in property <bool> active;
+    in property <color> tint: Theme.fg;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: active ? Theme.fg : area.has-hover ? Theme.card-hi : transparent;
+    animate background { duration: Theme.fast; }
+    Icon {
+        name: root.icon;
+        size: round(root.size * 0.55 / 1px) * 1px;
+        fill: root.active;
+        color: root.active ? Theme.bg : root.tint;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Une jauge en points : le motif de l'interface.
+export component DotBar inherits Rectangle {
+    in property <float> value;
+    in property <length> size: 5px;
+    in property <length> gap: 4px;
+    in property <color> on: Theme.fg;
+    in property <color> off: Theme.faint;
+    property <int> count: max(4, floor((self.width + gap) / (size + gap)));
+    height: size;
+    preferred-width: 140px;
+    for i in count: Rectangle {
+        x: i * (root.size + root.gap);
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: i < round(root.value * root.count) ? root.on : root.off;
+        animate background { duration: 90ms; }
+    }
+}
+
+// Pastille : blanche quand elle est active.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> on;
+    callback clicked();
+    height: 32px;
+    border-radius: 16px;
+    background: on ? Theme.fg : ta.has-hover ? Theme.card : transparent;
+    animate background { duration: Theme.fast; }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px; spacing: 6px;
+        if root.icon != "": Icon { name: root.icon; size: 16px; color: root.on ? Theme.bg : Theme.dim; }
+        Text { text: root.text; font-family: Theme.mono; font-size: 12px; color: root.on ? Theme.bg : Theme.dim; vertical-alignment: center; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}

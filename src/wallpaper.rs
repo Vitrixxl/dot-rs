@@ -1,0 +1,261 @@
+//! Le fond : des points gris sur du noir, qui s'allument autour du curseur.
+//! Dessiné à la main, sans Slint : une image fixe, et seul le carré autour du curseur est repeint.
+use smithay_client_toolkit::{
+    seat::pointer::PointerEventKind,
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface},
+    },
+    shm::slot::{Buffer, SlotPool},
+};
+use wayland_client::{Proxy, QueueHandle, protocol::{wl_output, wl_shm, wl_surface}};
+use wayland_protocols::wp::{fractional_scale::v1::client::wp_fractional_scale_v1, viewporter::client::wp_viewport};
+
+use crate::wl::State;
+
+const STEP: f32 = 24.0; // d'un point à l'autre, en points logiques
+const DOT: f32 = 2.8; // rayon
+const REACH: f32 = 180.0; // portée de la lumière
+const BASE: f32 = 66.0; // gris des points (#424246)
+
+pub struct Wallpaper {
+    layer: LayerSurface,
+    viewport: Option<wp_viewport::WpViewport>,
+    _fractional: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
+    scale120: u32,
+    logical: (u32, u32),
+    size: (usize, usize),
+    buffer: Option<Buffer>,
+    mask: Vec<u8>,
+    cursor: Option<(f32, f32)>,
+    lit: Option<[usize; 4]>, // le carré éclairé au dernier dessin
+    glow: f32,
+    target: f32,
+    full: bool,
+    moved: bool,
+    frame_pending: bool,
+    configured: bool,
+    last: std::time::Instant,
+}
+
+impl Wallpaper {
+    pub fn new(st: &mut State, qh: &QueueHandle<State>, output: &wl_output::WlOutput) -> Option<Self> {
+        let surface = st.compositor().create_surface(qh);
+        let viewport = st.viewporter().map(|v| v.get_viewport(&surface, qh, crate::wl::NoEvents));
+        let fractional = crate::wl::fractional_for(st, &surface, qh);
+        let layer = st.layer_shell()?.create_layer_surface(qh, surface, Layer::Background, Some("dot-wallpaper"), Some(output));
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        Some(Wallpaper {
+            layer,
+            viewport,
+            _fractional: fractional,
+            scale120: 120,
+            logical: (0, 0),
+            size: (0, 0),
+            buffer: None,
+            mask: Vec::new(),
+            cursor: None,
+            lit: None,
+            glow: 0.0,
+            target: 0.0,
+            full: true,
+            moved: false,
+            frame_pending: false,
+            configured: false,
+            last: std::time::Instant::now(),
+        })
+    }
+
+    pub fn surface(&self) -> &wl_surface::WlSurface {
+        self.layer.wl_surface()
+    }
+
+    pub fn configure(&mut self, size: (u32, u32)) {
+        self.logical = size;
+        self.configured = true;
+        self.resize();
+    }
+
+    pub fn scale_changed(&mut self, id: &wayland_client::backend::ObjectId, scale: u32) {
+        if &self.surface().id() == id && scale != self.scale120 {
+            self.scale120 = scale;
+            self.resize();
+        }
+    }
+
+    fn k(&self) -> f32 {
+        self.scale120 as f32 / 120.0
+    }
+
+    fn resize(&mut self) {
+        let k = self.k();
+        let (w, h) = (((self.logical.0 as f32) * k).round() as usize, ((self.logical.1 as f32) * k).round() as usize);
+        if (w, h) == self.size || w == 0 || h == 0 {
+            return;
+        }
+        self.size = (w, h);
+        self.buffer = None;
+        // La couverture de chaque point, une fois pour toutes.
+        let mut mask = vec![0u8; w * h];
+        let (step, r) = (STEP * k, DOT * k);
+        let ox = ((self.logical.0 as f32 % STEP) / 2.0).floor() * k;
+        let oy = ((self.logical.1 as f32 % STEP) / 2.0).floor() * k;
+        let mut cy = oy;
+        while cy <= h as f32 + r {
+            let mut cx = ox;
+            while cx <= w as f32 + r {
+                let (x0, x1) = ((cx - r - 1.0).max(0.0) as usize, ((cx + r + 1.0) as usize).min(w));
+                let (y0, y1) = ((cy - r - 1.0).max(0.0) as usize, ((cy + r + 1.0) as usize).min(h));
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                        let a = (r + 0.5 - d).clamp(0.0, 1.0);
+                        let m = &mut mask[y * w + x];
+                        *m = (*m).max((a * 255.0) as u8);
+                    }
+                }
+                cx += step;
+            }
+            cy += step;
+        }
+        self.mask = mask;
+        self.full = true;
+    }
+
+    pub fn pointer(&mut self, surface: &wl_surface::WlSurface, kind: &PointerEventKind, pos: (f64, f64)) {
+        if surface != self.surface() {
+            return;
+        }
+        let k = self.k();
+        match kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                self.cursor = Some((pos.0 as f32 * k, pos.1 as f32 * k));
+                self.target = 1.0;
+                self.moved = true;
+            }
+            PointerEventKind::Leave { .. } => self.target = 0.0, // s'éteint sur place
+            _ => {}
+        }
+    }
+
+    pub fn frame_done(&mut self, surface: &wl_surface::WlSurface) {
+        if surface == self.surface() {
+            self.frame_pending = false;
+        }
+    }
+
+    fn animating(&self) -> bool {
+        (self.glow - self.target).abs() > 0.004
+    }
+
+    pub fn draw(&mut self, pool: &mut SlotPool, qh: &QueueHandle<State>) {
+        if !self.configured || self.frame_pending || self.size.0 == 0 {
+            return;
+        }
+        let animating = self.animating();
+        if !self.full && !self.moved && !animating {
+            self.last = std::time::Instant::now();
+            return;
+        }
+        // La lueur suit sa cible en 300 ms environ.
+        let dt = self.last.elapsed().as_secs_f32().min(0.1);
+        self.last = std::time::Instant::now();
+        if animating {
+            let step = dt / 0.3;
+            self.glow = if self.target > self.glow { (self.glow + step).min(self.target) } else { (self.glow - step).max(self.target) };
+        }
+        let (w, h) = self.size;
+        if self.buffer.is_none() {
+            self.buffer = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888).ok().map(|b| b.0);
+            self.full = true;
+        }
+        let k = self.k();
+        let Some(buf) = self.buffer.as_mut() else { return };
+        let Some(canvas) = buf.canvas(pool) else { return };
+        let px: &mut [u32] = unsafe { std::slice::from_raw_parts_mut(canvas.as_mut_ptr() as *mut u32, w * h) };
+
+        let reach = REACH * k;
+        let lit = self.cursor.filter(|_| self.glow > 0.0).map(|(cx, cy)| {
+            [
+                (cx - reach).max(0.0) as usize,
+                (cy - reach).max(0.0) as usize,
+                ((cx + reach).ceil() as usize).min(w),
+                ((cy + reach).ceil() as usize).min(h),
+            ]
+        });
+        let area = if self.full {
+            Some([0, 0, w, h])
+        } else {
+            union(self.lit, lit)
+        };
+        if let Some([x0, y0, x1, y1]) = area {
+            let (cx, cy) = self.cursor.unwrap_or((-1e6, -1e6));
+            let glow = self.glow;
+            for y in y0..y1 {
+                let row = y * w;
+                let dy = y as f32 + 0.5 - cy;
+                for x in x0..x1 {
+                    let m = self.mask[row + x];
+                    if m == 0 {
+                        px[row + x] = 0;
+                        continue;
+                    }
+                    let d = ((x as f32 + 0.5 - cx).powi(2) + dy * dy).sqrt() / reach;
+                    let light = falloff(d) * glow;
+                    let v = BASE + (242.0 - BASE) * light;
+                    let c = (v * m as f32 / 255.0) as u32;
+                    px[row + x] = 0xff00_0000 | c << 16 | c << 8 | c;
+                }
+            }
+            let s = self.layer.wl_surface();
+            s.damage_buffer(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32);
+        }
+        self.lit = lit;
+        self.full = false;
+        self.moved = false;
+        let s = self.layer.wl_surface();
+        let _ = buf.attach_to(s);
+        if let Some(v) = &self.viewport {
+            v.set_destination(self.logical.0 as i32, self.logical.1 as i32);
+        }
+        s.frame(qh, smithay_client_toolkit::compositor::FrameCallbackData(s.clone()));
+        self.frame_pending = true;
+        s.commit();
+    }
+}
+
+/// La lumière selon la distance (0 au curseur, 1 au bord) : celle du dégradé de la version QML.
+fn falloff(d: f32) -> f32 {
+    const STOPS: [(f32, f32); 4] = [(0.0, 1.0), (0.35, 0.55), (0.7, 0.15), (1.0, 0.0)];
+    if d >= 1.0 {
+        return 0.0;
+    }
+    for w in STOPS.windows(2) {
+        let ((a, va), (b, vb)) = (w[0], w[1]);
+        if d <= b {
+            return va + (vb - va) * (d - a) / (b - a);
+        }
+    }
+    0.0
+}
+
+fn union(a: Option<[usize; 4]>, b: Option<[usize; 4]>) -> Option<[usize; 4]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+        (a, b) => a.or(b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn falloff_matches_the_gradient() {
+        assert_eq!(super::falloff(0.0), 1.0);
+        assert!((super::falloff(0.35) - 0.55).abs() < 1e-6);
+        assert_eq!(super::falloff(1.0), 0.0);
+        assert_eq!(super::union(Some([0, 0, 2, 2]), Some([1, 1, 3, 3])), Some([0, 0, 3, 3]));
+    }
+}
