@@ -193,7 +193,9 @@ pub fn apply() {
     crate::svc::opened(&mode, &page);
 }
 
-pub fn session_locked() {}
+pub fn session_locked() {
+    crate::apps::packages::forget_password();
+}
 
 fn command(args: &[&str]) -> String {
     match args {

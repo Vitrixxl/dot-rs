@@ -309,7 +309,10 @@ impl State {
                 continue;
             }
             let (w, h) = s.physical();
-            if s.buffer.as_ref().is_none_or(|b| b.height() != h as i32 || b.stride() != w as i32 * 4) {
+            // Un tampon encore chez le compositeur (cage/pixman le garde jusqu'au suivant) : en prendre
+            // un neuf, l'ancien est détruit quand il le rend. Sinon on tournerait à vide sans jamais redessiner.
+            let busy = s.buffer.as_ref().is_some_and(|b| b.canvas(&mut self.pool).is_none());
+            if busy || s.buffer.as_ref().is_none_or(|b| b.height() != h as i32 || b.stride() != w as i32 * 4) {
                 s.buffer = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888).ok().map(|b| b.0);
                 s.win.renderer.set_repaint_buffer_type(slint::platform::software_renderer::RepaintBufferType::NewBuffer);
             }

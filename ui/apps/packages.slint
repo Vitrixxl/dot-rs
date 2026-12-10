@@ -1,0 +1,425 @@
+// yay : tout mettre à jour d'un coup, chercher, installer, supprimer.
+// Taper cherche partout ; vide, on voit les mises à jour. L'état vit côté Rust (src/apps/packages.rs).
+import { Theme, Icon, Caps, Mono, DotText, DotBar, IconButton } from "../common.slint";
+
+export struct Pkg {
+    name: string, desc: string, repo: string,
+    aur: bool, here: bool,
+    upd: bool, from: string, to: string, // une mise à jour : l'ancienne version, la nouvelle
+    info: string, // la taille, ou la version
+}
+export struct LogLine { text: string, tone: int } // 0 terne, 1 clair, 2 erreur
+
+// En attente d'un mot de passe ou d'un oui. what vide : rien.
+struct Ask { what: string, row: Pkg, costed: bool, others: string, refused: string }
+
+// Le compilateur virtualise le `for` d'un élément nommé ListView qui a ces propriétés :
+// seules les lignes visibles existent. Celui de std-widgets traîne des barres et des images.
+component ListView inherits Flickable {
+    out property <length> visible-width: self.width;
+    out property <length> visible-height: self.height;
+    @children
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> on;
+    in property <bool> danger;
+    in property <bool> tall;
+    out property <bool> hovered: tap.has-hover;
+    callback clicked();
+    height: tall ? 48px : 34px;
+    border-radius: self.height / 2;
+    background: danger ? (hovered ? Theme.red.brighter(0.15) : Theme.red) : on ? Theme.fg : hovered ? Theme.faint : transparent;
+    border-width: danger || on ? 0px : 1px;
+    border-color: Theme.faint;
+    HorizontalLayout {
+        padding-left: root.tall ? 22px : 14px; padding-right: self.padding-left;
+        spacing: 8px;
+        Text {
+            text: root.text; vertical-alignment: center;
+            font-family: Theme.sans; font-size: root.tall ? 15px : 13px; font-weight: root.tall ? 500 : 400;
+            color: root.on ? Theme.bg : Theme.fg;
+        }
+        if root.hint != "": Text {
+            text: root.hint; vertical-alignment: center;
+            font-family: Theme.mono; font-size: 11px; opacity: 0.6;
+            color: root.on ? Theme.bg : Theme.fg;
+        }
+    }
+    tap := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component PackagesWindow inherits Window {
+    title: "Packages";
+    background: Theme.bg;
+    preferred-width: 900px; preferred-height: 760px;
+
+    // Tenu à jour par Rust.
+    in property <[Pkg]> rows;
+    in property <[LogLine]> log;
+    in property <string> query; // le texte cherché, sans espaces autour
+    in property <bool> finding; // on montre les résultats d'une recherche
+    in property <int> updates;
+    in property <bool> checking;
+    in property <bool> never-checked;
+    in property <string> status; // sous le titre, déjà en capitales
+    in property <bool> error;
+    in property <bool> searching;
+    in property <bool> busy;
+    in property <string> what; // la dernière chose lancée
+    in property <string> target-name;
+    in property <int> code; // 101 : mauvais mot de passe
+    in property <int> step;
+    in property <int> steps;
+    in property <string> tail; // la ligne du journal à montrer en bas
+    in property <bool> have-password;
+
+    callback refresh();
+    callback query-changed(string, bool) -> bool; // vrai si la recherche a changé
+    callback removal(string);
+    callback run(string, string, string); // quoi, cible, mot de passe tapé
+    callback stop();
+    callback dismiss();
+    callback quit();
+    callback pkgbuild(string);
+    // De Rust : ce qui partirait avec un paquet, et la fin d'un travail.
+    callback costed(string, string, string);
+    callback finished();
+
+    property <bool> installed-view;
+    property <int> sel: -1;
+    property <bool> details;
+    property <Ask> none;
+    property <Ask> ask;
+    property <Ask> last;
+    property <string> said;
+    property <string> pw; // le mot de passe tapé, le temps de le passer à Rust
+    property <bool> failed: !busy && what != "" && code != 0 && code != 101;
+    property <bool> need-password: ask.what != "" && !have-password && ask.refused == "";
+    property <length> row-h: 48px;
+
+    init => { find.focus(); }
+    changed installed-view => {
+        sel = -1; ask = none; table.content-y = 0;
+        if query-changed(find.text, installed-view) {}
+        find.focus();
+    }
+    costed(name, others, refused) => {
+        if ask.what == "remove" && ask.row.name == name {
+            ask.costed = true; ask.others = others; ask.refused = refused;
+        }
+    }
+    finished => {
+        if code == 101 && last.what != "" { // mauvais mot de passe : on le redemande
+            ask = last;
+            said = "Wrong password";
+            dismiss();
+        } else if code != 0 {
+            details = true;
+        }
+    }
+
+    function propose(w: string, row: Pkg) {
+        if busy { return; }
+        said = "";
+        ask = { what: w, row: row };
+        if w == "remove" { removal(row.name); }
+        // Déjà dit le mot de passe : mettre à jour et installer partent tout de suite.
+        if have-password && w != "remove" { go(); }
+    }
+    function go() {
+        if ask.what == "" || ask.refused != "" || (ask.what == "remove" && !ask.costed) { return; }
+        if !have-password && pw == "" { return; }
+        run(ask.what, ask.row.name == "" ? "" : ask.what == "install" ? ask.row.repo + "/" + ask.row.name : ask.row.name, pw);
+        pw = "";
+        last = ask;
+        ask = none;
+        details = false;
+        find.focus();
+    }
+    function back() {
+        if ask.what != "" { ask = none; pw = ""; find.focus(); }
+        else if details { details = false; }
+        else if find.text != "" { find.text = ""; }
+        else if what != "" && !busy { dismiss(); }
+        else { quit(); }
+    }
+    function move(n: int) {
+        sel = max(0, min(rows.length - 1, sel + n));
+        if sel * row-h < -table.content-y { table.content-y = -sel * row-h; }
+        else if (sel + 1) * row-h > table.height - table.content-y { table.content-y = table.height - (sel + 1) * row-h; }
+    }
+    function act(row: Pkg) {
+        if row.here { propose("remove", row); } else if row.repo != "" { propose("install", row); }
+    }
+
+    FocusScope {
+        capture-key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.alt { return reject; }
+            if e.text == Key.Escape { back(); }
+            else if e.text == Key.DownArrow { move(1); }
+            else if e.text == Key.UpArrow { move(-1); }
+            else if e.text == Key.PageDown { move(10); }
+            else if e.text == Key.PageUp { move(-10); }
+            else if e.text == Key.Tab { installed-view = !installed-view; }
+            else if e.text == Key.Return {
+                if ask.what != "" { go(); }
+                else if sel >= 0 && sel < rows.length { act(rows[sel]); }
+                else if finding { move(1); }
+                else if !installed-view && updates > 0 { propose("update", none.row); }
+            } else { return reject; }
+            accept
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+
+            // ── Combien, et tout mettre à jour ──────────────────────────────
+            Rectangle {
+                height: 128px;
+                border-radius: 22px;
+                background: Theme.card;
+                HorizontalLayout {
+                    padding-left: 22px; padding-right: 22px;
+                    spacing: 18px;
+                    DotText {
+                        text: checking && never-checked ? "··" : updates;
+                        font-size: 76px;
+                        color: updates > 0 ? Theme.fg : Theme.faint;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: checking && never-checked ? "Looking for updates" : updates == 0 ? "Everything is up to date"
+                                : updates == 1 ? "update is ready" : "updates are ready";
+                            overflow: elide;
+                            font-family: Theme.sans; font-size: 17px; font-weight: 500;
+                            color: Theme.fg;
+                        }
+                        Caps { text: status; overflow: elide; color: error ? #ff5a60 : Theme.dim; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton { icon: "refresh"; size: 40px; tint: Theme.dim; opacity: checking ? 0.4 : 1; clicked => { refresh(); } }
+                    }
+                    if updates > 0 && !busy: VerticalLayout {
+                        alignment: center;
+                        Btn { tall: true; on: true; text: "Update all"; clicked => { propose("update", none.row); } }
+                    }
+                }
+            }
+
+            // ── La liste ────────────────────────────────────────────────────
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 22px;
+                background: Theme.card;
+                clip: true;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        padding-left: 4px; padding-right: 4px; padding-top: 2px;
+                        spacing: 8px;
+                        Rectangle {
+                            height: 38px;
+                            horizontal-stretch: 1;
+                            border-radius: 19px;
+                            background: find.has-focus ? Theme.card-hi : transparent;
+                            border-width: 1px;
+                            border-color: find.has-focus ? transparent : Theme.card-hi;
+                            TouchArea { mouse-cursor: text; clicked => { find.focus(); } }
+                            Icon { x: 13px; width: 18px; name: searching ? "hourglass_empty" : "search"; size: 18px; color: Theme.dim; }
+                            Text {
+                                x: find.x; height: parent.height;
+                                visible: find.text == "";
+                                text: installed-view ? "Find an installed package" : "Search the repositories and the AUR";
+                                vertical-alignment: center;
+                                font-family: Theme.sans; font-size: 14px; color: Theme.dim;
+                            }
+                            find := TextInput {
+                                x: 40px; width: parent.width - self.x - 14px; height: parent.height;
+                                vertical-alignment: center;
+                                single-line: true;
+                                font-family: Theme.sans; font-size: 14px;
+                                color: Theme.fg;
+                                selection-background-color: Theme.red;
+                                changed text => {
+                                    if query-changed(self.text, installed-view) { sel = -1; said = ""; table.content-y = 0; }
+                                }
+                            }
+                        }
+                        Btn { text: "Updates"; on: !installed-view; clicked => { find.text = ""; installed-view = false; } }
+                        Btn { text: "Installed"; on: installed-view; clicked => { installed-view = true; } }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        table := ListView {
+                            visible: !details;
+                            for r[i] in rows: Rectangle {
+                                height: row-h;
+                                border-radius: 14px;
+                                background: i == sel || over.has-hover ? Theme.card-hi : transparent;
+                                over := TouchArea { clicked => { sel = i; } }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 8px;
+                                    spacing: 14px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 8px;
+                                            Text { text: r.name; max-width: 360px; overflow: elide; font-family: Theme.sans; font-size: 14px; font-weight: 500; color: Theme.fg; }
+                                            if r.aur: Caps { text: "AUR"; font-size: 9px; }
+                                            if finding && r.here: Caps { text: "INSTALLED"; font-size: 9px; color: Theme.fg; }
+                                        }
+                                        Text { text: r.desc; min-width: 0px; overflow: elide; font-family: Theme.sans; font-size: 12px; color: Theme.dim; }
+                                    }
+                                    // L'ancienne version s'efface, la nouvelle ressort.
+                                    if r.upd: HorizontalLayout {
+                                        spacing: 8px;
+                                        Mono { text: r.from; color: Theme.dim; max-width: 150px; overflow: elide; }
+                                        Mono { text: "→"; color: Theme.dim; }
+                                        Mono { text: r.to; max-width: 150px; overflow: elide; }
+                                    }
+                                    if !r.upd: Mono { text: r.info; color: Theme.dim; max-width: 150px; overflow: elide; }
+                                    if finding && r.aur && !r.here: VerticalLayout {
+                                        alignment: center;
+                                        // ce que le paquet exécutera
+                                        IconButton { icon: "code"; size: 32px; tint: Theme.dim; clicked => { pkgbuild(r.name); } }
+                                    }
+                                    if !r.upd && !busy: VerticalLayout {
+                                        alignment: center;
+                                        Btn {
+                                            opacity: i == sel || over.has-hover || self.hovered || !r.here ? 1 : 0;
+                                            text: r.here ? "Remove" : "Install";
+                                            clicked => { sel = i; act(r); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            visible: !details && rows.length == 0 && !searching && !checking && (query != "" || !installed-view);
+                            text: query != "" ? "Nothing matches “" + query + "”" : "Type to search for something to install";
+                            font-family: Theme.sans; font-size: 14px; color: Theme.dim;
+                        }
+
+                        // ── Ce que yay raconte ──────────────────────────────
+                        // 400 lignes au plus : pas besoin de ListView.
+                        if details: Flickable {
+                            x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+                            property <bool> pinned: true; // reste en bas, sauf si on est remonté lire
+                            changed content-height => { if pinned { self.content-y = min(0, self.height - self.content-height); } }
+                            flicked => { pinned = self.content-y <= self.height - self.content-height + 2px; }
+                            content-height: lines.preferred-height;
+                            lines := VerticalLayout {
+                                width: parent.width;
+                                alignment: start;
+                                for l in log: Text {
+                                    text: l.text;
+                                    wrap: char-wrap;
+                                    font-family: Theme.mono; font-size: 11px;
+                                    color: l.tone == 2 ? #ff5a60 : l.tone == 1 ? Theme.fg : Theme.dim;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── En bas : la question, l'avancement, le résultat ─────────────
+            if ask.what != "" || what != "": Rectangle {
+                property <string> name: ask.row.name != "" ? ask.row.name : target-name;
+                property <bool> progress: busy && steps > 0;
+                property <string> sub: ask.what != ""
+                    ? (ask.refused != "" ? ask.refused : said != "" ? said
+                        : ask.what == "remove" ? (!ask.costed ? "…" : ask.others != "" ? "Also removes " + ask.others : "Nothing else goes with it")
+                        : ask.row.aur ? "From the AUR: written by users, checked by no one" : "Your password is asked once")
+                    : busy || failed ? tail : "";
+                height: 70px;
+                border-radius: 22px;
+                background: Theme.card-hi;
+                HorizontalLayout {
+                    padding-left: 20px; padding-right: 14px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 5px;
+                        Text {
+                            overflow: elide;
+                            font-family: Theme.sans; font-size: 14px; font-weight: 500;
+                            color: Theme.fg;
+                            text: ask.what != ""
+                                ? (ask.what == "update" ? "Update \{updates} package" + (updates == 1 ? "" : "s") : ask.what == "install" ? "Install " + name : "Remove " + name)
+                                : busy ? (what == "update" ? "Updating" : what == "install" ? "Installing " + name : "Removing " + name)
+                                : code == 0 ? (what == "update" ? "Everything is up to date" : name + (what == "install" ? " is installed" : " is removed"))
+                                : code == 130 || code == -2 ? "Stopped" : "That didn't work";
+                        }
+                        if progress: DotBar { value: steps > 0 ? step / steps : 0; }
+                        if sub != "" && !progress: Text {
+                            text: sub;
+                            overflow: elide;
+                            font-family: Theme.mono; font-size: 11px;
+                            color: said != "" || failed || ask.refused != "" ? #ff5a60 : Theme.dim;
+                        }
+                    }
+                    if need-password: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 190px; height: 38px;
+                            border-radius: 19px;
+                            background: Theme.bg;
+                            border-width: 1px;
+                            border-color: said != "" ? Theme.red : Theme.faint;
+                            Text {
+                                x: 16px; height: parent.height;
+                                visible: pw == "";
+                                text: "Password"; vertical-alignment: center;
+                                font-family: Theme.sans; font-size: 13px; color: Theme.dim;
+                            }
+                            pass := TextInput {
+                                x: 16px; width: parent.width - 32px; height: parent.height;
+                                vertical-alignment: center;
+                                single-line: true;
+                                input-type: password;
+                                text <=> pw;
+                                font-family: Theme.sans; font-size: 13px;
+                                color: Theme.fg;
+                                selection-background-color: Theme.red;
+                                init => { self.focus(); }
+                                edited => { said = ""; }
+                            }
+                        }
+                    }
+                    if ask.what != "": VerticalLayout { alignment: center; Btn { text: "Cancel"; hint: "Esc"; clicked => { back(); } } }
+                    if ask.what != "" && ask.refused == "": VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: ask.what == "update" ? "Update" : ask.what == "install" ? "Install" : "Remove";
+                            hint: "↵";
+                            danger: ask.what == "remove";
+                            on: !self.danger;
+                            clicked => { go(); }
+                        }
+                    }
+                    if ask.what == "" && log.length > 0: VerticalLayout { alignment: center; Btn { text: details ? "Hide details" : "Details"; clicked => { details = !details; } } }
+                    if ask.what == "" && busy: VerticalLayout { alignment: center; Btn { text: "Stop"; clicked => { stop(); } } }
+                    if ask.what == "" && !busy: VerticalLayout {
+                        alignment: center;
+                        Btn { text: "Done"; on: true; clicked => { details = false; dismiss(); find.focus(); } }
+                    }
+                }
+            }
+        }
+    }
+}
