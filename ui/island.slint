@@ -828,6 +828,9 @@ export component Island inherits Window {
         view == "osd" ? 38px : view == "notif" ? notif.height : view == "launcher" ? launcher.height : view == "clipboard" ? clipboard.height
         : view == "power" ? 150px : view == "control" ? control.height : bar-h;
 
+    // Ouvert, un clic à côté de la pilule ferme.
+    if Ui.here: TouchArea { clicked => { Ui.close(); } }
+
     pill := Rectangle {
         x: (root.width - self.width) / 2;
         y: root.top;
