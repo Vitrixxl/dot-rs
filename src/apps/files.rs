@@ -227,6 +227,9 @@ const FOLDERS: &[(&str, &str)] = &[
     ("Projects", "code"), ("dotfiles", "settings"),
 ];
 const THUMBS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+/// Ce que le crate image ne lit pas : vipsthumbnail (photos HEIF) ou ffmpegthumbnailer (vidéos), mis en cache.
+const PHOTOS: &[&str] = &["heic", "heif", "avif"];
+const VIDEOS: &[&str] = &["mov", "mp4", "m4v", "mkv", "webm", "avi", "3gp"];
 
 fn ext_of(name: &str) -> String {
     match name.rfind('.') {
@@ -250,7 +253,7 @@ fn entry(p: &Path, home: &str) -> Option<Entry> {
     let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
     Some(Entry {
         path: p.to_string_lossy().into_owned(),
-        image: !dir && THUMBS.contains(&ext.as_str()),
+        image: !dir && [THUMBS, PHOTOS, VIDEOS].iter().any(|l| l.contains(&ext.as_str())),
         size: if dir { 0 } else { md.len() },
         name,
         dir,
@@ -306,13 +309,43 @@ fn search(q: &str, root: &str, hidden: bool, home: &str) -> Vec<Entry> {
 }
 
 /// Une vignette, recadrée pour remplir 192×144, comme la version QML (assez pour la grille comme pour la liste).
-fn thumb(path: &str) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
-    if std::fs::metadata(path).ok()?.len() > 60 << 20 {
-        return None;
-    }
-    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+fn thumb(path: &str, key: &str) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    let ext = ext_of(path);
+    let img = if PHOTOS.contains(&ext.as_str()) || VIDEOS.contains(&ext.as_str()) {
+        image::open(external(path, key, VIDEOS.contains(&ext.as_str()))?).ok()?
+    } else {
+        if std::fs::metadata(path).ok()?.len() > 60 << 20 {
+            return None;
+        }
+        image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?
+    };
     let t = img.resize_to_fill(192, 144, image::imageops::FilterType::Triangle).to_rgba8();
     Some(slint::SharedPixelBuffer::clone_from_slice(t.as_raw(), t.width(), t.height()))
+}
+
+/// Une vignette faite par un outil externe, gardée dans ~/.cache/dot/thumbs (la clé porte la date du fichier).
+// ponytail: le cache ne se vide jamais ; le purger par date si sa taille gêne.
+fn external(path: &str, key: &str, video: bool) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    let id = h.finish();
+    let dir = std::env::var("XDG_CACHE_HOME").map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache")).join("dot/thumbs");
+    let out = dir.join(format!("{id:016x}.png"));
+    if out.exists() {
+        return Some(out);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let tmp = dir.join(format!("{id:016x}.tmp.png"));
+    let mut cmd = Command::new(if video { "ffmpegthumbnailer" } else { "vipsthumbnail" });
+    if video {
+        cmd.args(["-s", "384", "-i", path, "-o"]);
+    } else {
+        cmd.args(["-s", "384", path, "-o"]);
+    }
+    let ok = cmd.arg(&tmp).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    (ok && std::fs::rename(&tmp, &out).is_ok()).then_some(out)
 }
 
 /// Les vignettes des cases en vue, et d'un demi-écran autour : un dossier de 2000 photos n'en décode
@@ -341,32 +374,37 @@ fn want_thumbs(s: &mut St) {
     // Une image décodée (10 Mo pour une capture) doit retourner au système dès qu'elle est réduite :
     // sans seuil fixe, glibc le relève après le premier free et l'arène du fil gonfle de 30 Mo.
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
-    std::thread::spawn(move || {
-        for k in paths {
-            if GEN.load(Ordering::Relaxed) != generation {
-                break;
-            }
-            let path = k.rsplit_once('\n').map_or(k.as_str(), |x| x.0).to_string();
-            let buf = thumb(&path);
-            let _ = slint::invoke_from_event_loop(move || {
-                with(|s, _| {
-                    s.pending.remove(&k);
-                    let img = buf.map(slint::Image::from_rgba8).unwrap_or_default();
-                    s.thumbs.insert(k, img.clone());
-                    for i in 0..s.model.row_count() {
-                        let mut r = s.model.row_data(i).unwrap();
-                        if r.path == path {
-                            r.has_thumb = img.size().width > 0;
-                            r.thumb = img.clone();
-                            s.model.set_row_data(i, r);
+    // Quatre à la fois : une vidéo sur un disque USB prend près de deux secondes.
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(paths.into_iter()));
+    for _ in 0..4 {
+        let queue = queue.clone();
+        std::thread::spawn(move || {
+            while let Some(k) = { let next = queue.lock().unwrap().next(); next } {
+                if GEN.load(Ordering::Relaxed) != generation {
+                    break;
+                }
+                let path = k.rsplit_once('\n').map_or(k.as_str(), |x| x.0).to_string();
+                let buf = thumb(&path, &k);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with(|s, _| {
+                        s.pending.remove(&k);
+                        let img = buf.map(slint::Image::from_rgba8).unwrap_or_default();
+                        s.thumbs.insert(k, img.clone());
+                        for i in 0..s.model.row_count() {
+                            let mut r = s.model.row_data(i).unwrap();
+                            if r.path == path {
+                                r.has_thumb = img.size().width > 0;
+                                r.thumb = img.clone();
+                                s.model.set_row_data(i, r);
+                            }
                         }
-                    }
+                    });
                 });
-            });
-        }
-        // Les grandes images décodées laissent des arènes pleines de vide : les rendre au système.
-        unsafe { libc::malloc_trim(0) };
-    });
+            }
+            // Les grandes images décodées laissent des arènes pleines de vide : les rendre au système.
+            unsafe { libc::malloc_trim(0) };
+        });
+    }
 }
 
 /// Le chemin et la date : un fichier modifié refait sa vignette.
