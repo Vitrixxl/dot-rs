@@ -21,10 +21,16 @@ struct PamConv {
 unsafe extern "C" {
     fn pam_start(service: *const c_char, user: *const c_char, conv: *const PamConv, handle: *mut *mut c_void) -> c_int;
     fn pam_authenticate(handle: *mut c_void, flags: c_int) -> c_int;
+    fn pam_set_item(handle: *mut c_void, item: c_int, value: *const c_void) -> c_int;
     fn pam_end(handle: *mut c_void, status: c_int) -> c_int;
 }
 
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
+const PAM_FAIL_DELAY: c_int = 10;
+
+/// Le délai après un échec, c'est nous qui le gérons : on ne l'attend pas. Sans ça, libpam dort
+/// environ 2 s avant de répondre « faux » (pam_faildelay) ; « juste » répond tout de suite.
+extern "C" fn no_delay(_retval: c_int, _usec: libc::c_uint, _data: *mut c_void) {}
 const PAM_PROMPT_ECHO_ON: c_int = 2;
 
 /// Répond le mot de passe à chaque question de PAM (libpam libère les réponses).
@@ -67,6 +73,7 @@ pub fn check(password: &str) -> bool {
         if pam_start(service.as_ptr(), user.as_ptr(), &c, &mut h) != 0 {
             return false;
         }
+        pam_set_item(h, PAM_FAIL_DELAY, no_delay as *const c_void);
         let r = pam_authenticate(h, 0);
         pam_end(h, r);
         r == 0

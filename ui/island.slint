@@ -316,46 +316,51 @@ component PageHeader inherits HorizontalLayout {
     if root.has-switch: VerticalLayout { alignment: center; Switch { on: root.switch-on; switched => { root.switched(); } } }
 }
 
-export component NotifCard inherits HorizontalLayout {
+export component NotifCard inherits Rectangle {
     in property <Notif> n;
     in property <int> lines: 3;
-    spacing: 12px;
-    VerticalLayout {
-        alignment: start;
-        Rectangle {
-            width: 38px; height: 38px; border-radius: 12px; background: Theme.card; clip: true;
-            if n.has-image: Image { width: 100%; height: 100%; source: root.n.image; image-fit: cover; }
-            if !n.has-image && n.has-icon: Image { width: 22px; height: 22px; source: root.n.icon; }
-            if !n.has-image && !n.has-icon: Icon { name: "notifications"; size: 20px; }
+    // Placée à la main : la mise en page de Slint ne comptait pas la hauteur du texte qui passe à la ligne.
+    property <length> text-x: 50px;
+    property <int> body-lines: n.body == "" ? 0 : min(lines, max(1, ceil(n.body.character-count * 6.4px / max(1px, self.width - text-x))));
+    property <length> body-h: body-lines * 16px;
+    property <length> actions-y: 38px + (body-lines > 0 ? body-h + 4px : 0);
+    out property <length> needed: max(38px, actions-y + (n.actions.length > 0 ? 32px : 0) - 2px);
+    height: needed;
+    Rectangle {
+        x: 0; y: 0; width: 38px; height: 38px; border-radius: 12px; background: Theme.card; clip: true;
+        if n.has-image: Image { width: 100%; height: 100%; source: root.n.image; image-fit: cover; }
+        if !n.has-image && n.has-icon: Image { width: 22px; height: 22px; source: root.n.icon; }
+        if !n.has-image && !n.has-icon: Icon { name: "notifications"; size: 20px; }
+    }
+    HorizontalLayout {
+        x: root.text-x; y: 0; width: root.width - root.text-x; height: 14px;
+        spacing: 6px;
+        Caps { text: root.n.app; }
+        if root.n.critical: VerticalLayout { alignment: center; Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: Theme.red; } }
+        Rectangle { horizontal-stretch: 1; }
+        Icon {
+            name: "close"; size: 14px; color: xta.has-hover ? Theme.fg : Theme.faint;
+            xta := TouchArea { clicked => { Ui.dismiss(root.n.id); } }
         }
     }
-    VerticalLayout {
-        spacing: 2px;
-        horizontal-stretch: 1;
-        HorizontalLayout {
-            spacing: 6px;
-            Caps { text: root.n.app; }
-            if root.n.critical: VerticalLayout { alignment: center; Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: Theme.red; } }
-            Rectangle { horizontal-stretch: 1; }
-            Icon {
-                name: "close"; size: 14px; color: xta.has-hover ? Theme.fg : Theme.faint;
-                xta := TouchArea { clicked => { Ui.dismiss(root.n.id); } }
-            }
-        }
-        Text { text: root.n.summary; overflow: elide; font-family: Theme.sans; font-size: 14px; font-weight: 500; color: Theme.fg; }
-        if root.n.body != "": Text {
-            text: root.n.body; wrap: word-wrap; overflow: elide;
-            max-height: root.lines * 16px;
-            font-family: Theme.sans; font-size: 12px; color: Theme.dim;
-        }
-        if root.n.actions.length > 0: HorizontalLayout {
-            padding-top: 6px; spacing: 6px; alignment: start;
-            for a[i] in root.n.actions: Rectangle {
-                height: 26px; border-radius: 13px;
-                background: ata.has-hover ? Theme.fg : Theme.card;
-                HorizontalLayout { padding-left: 12px; padding-right: 12px; Caps { text: a; color: ata.has-hover ? Theme.bg : Theme.fg; } }
-                ata := TouchArea { clicked => { Ui.invoke(root.n.id, root.n.action-ids[i]); } }
-            }
+    Text {
+        x: root.text-x; y: 16px; width: root.width - root.text-x; height: 20px;
+        text: root.n.summary; overflow: elide; vertical-alignment: center;
+        font-family: Theme.sans; font-size: 14px; font-weight: 500; color: Theme.fg;
+    }
+    if root.body-lines > 0: Text {
+        x: root.text-x; y: 38px; width: root.width - root.text-x; height: root.body-h;
+        text: root.n.body; wrap: word-wrap; overflow: elide;
+        font-family: Theme.sans; font-size: 12px; color: Theme.dim;
+    }
+    if root.n.actions.length > 0: HorizontalLayout {
+        x: root.text-x; y: root.actions-y + 4px; height: 26px; width: root.width - root.text-x;
+        spacing: 6px; alignment: start;
+        for a[i] in root.n.actions: Rectangle {
+            height: 26px; border-radius: 13px;
+            background: ata.has-hover ? Theme.fg : Theme.card;
+            HorizontalLayout { padding-left: 12px; padding-right: 12px; Caps { text: a; color: ata.has-hover ? Theme.bg : Theme.fg; } }
+            ata := TouchArea { clicked => { Ui.invoke(root.n.id, root.n.action-ids[i]); } }
         }
     }
 }
@@ -377,7 +382,7 @@ component OsdView {
 
 component NotifView {
     width: 420px;
-    height: max(72px, card.preferred-height + 28px);
+    height: max(72px, card.needed + 28px);
     ta := TouchArea {
         clicked => { Ui.activate(Ui.popup.id); }
         changed has-hover => { Ui.popup-held = self.has-hover; }
@@ -1208,5 +1213,21 @@ export component Home inherits Window {
             Text { text: Ui.download != "" ? Ui.download : "Empty"; overflow: elide; font-family: Theme.sans; font-size: 13px; color: Theme.fg; }
             Caps { text: Ui.download-when; }
         }
+    }
+}
+
+// Aperçu d'une notification, pour la regarder dans un cage (dot window notif-preview).
+export component NotifPreview inherits Window {
+    background: Theme.bg;
+    preferred-width: 500px; preferred-height: 300px;
+    Rectangle {
+        x: 40px; y: 40px; width: 420px; height: max(72px, c.needed + 28px);
+        border-radius: 26px; border-width: 1.6px; border-color: #3a3a3d;
+        c := NotifCard { x: 14px; y: 14px; width: parent.width - 28px; n: { id: 1, app: "T3 CODE NIGHTLY", summary: "Thread completed", body: "Ricing Android façon Nothing OS" }; }
+    }
+    Rectangle {
+        x: 40px; y: 160px; width: 420px; height: max(72px, c2.needed + 28px);
+        border-radius: 26px; border-width: 1.6px; border-color: #3a3a3d;
+        c2 := NotifCard { x: 14px; y: 14px; width: parent.width - 28px; n: { id: 2, app: "EQUIBOP", summary: "Mathilde", body: "Un message beaucoup plus long qui doit passer sur plusieurs lignes pour vérifier que la carte grandit comme il faut et que rien n'est coupé en bas." }; }
     }
 }

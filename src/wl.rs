@@ -341,6 +341,10 @@ impl State {
             s.surface.frame(qh, FrameCallbackData(s.surface.clone()));
             s.frame_pending = true;
             s.surface.commit();
+            if std::env::var_os("DOT_TIMING").is_some() {
+                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() % 100_000_000).unwrap_or(0) as f64 / 1000.0;
+                eprintln!("shot {ms:>10.1} ms  frame {}x{}", w, h);
+            }
         }
     }
 

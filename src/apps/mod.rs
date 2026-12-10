@@ -20,7 +20,7 @@ thread_local! {
 
 /// Ouvre la fenêtre `name`, ou va dessus si elle l'est déjà. Faux si le nom est inconnu.
 pub fn open(name: &str) -> bool {
-    let known: &[&'static str] = &["hello", "packages", "notes", "files", "monitor", "lock-preview", "shot-preview", "greeter"];
+    let known: &[&'static str] = &["hello", "packages", "notes", "files", "monitor", "lock-preview", "shot-preview", "greeter", "notif-preview"];
     let Some(&name) = known.iter().find(|n| **n == name) else { return false };
     if OPEN.with(|o| o.borrow().iter().any(|(n, _)| *n == name)) {
         crate::hypr::dispatch(&format!("hl.dsp.focus({{ window = \"title:^{}$\" }})", title(name)));
@@ -35,6 +35,7 @@ pub fn open(name: &str) -> bool {
         "lock-preview" => Box::new(crate::lock::preview()),
         "shot-preview" => Box::new(crate::shot::preview()),
         "greeter" => Box::new(crate::greeter::open()),
+        "notif-preview" => Box::new(toplevel("notif-preview", (500, 300), || crate::NotifPreview::new().unwrap())),
         _ => return false,
     };
     OPEN.with(|o| o.borrow_mut().push((name, handle)));

@@ -6,6 +6,7 @@ export struct ShotRect { x: length, y: length, w: length, h: length }
 export component Shot inherits Window {
     background: transparent;
     in property <image> frozen;
+    in property <image> frozen-dim; // la même, assombrie une fois pour toutes (le voile)
     in property <bool> live; // enregistrement : rien de figé
     in property <bool> record;
     in property <[ShotRect]> windows; // de la plus récemment active à la plus ancienne
@@ -18,17 +19,23 @@ export component Shot inherits Window {
     property <ShotRect> hover: { x: 0, y: 0, w: root.width, h: root.height };
     property <ShotRect> shown: dragging ? sel : hover;
 
-    if !root.live: Image { width: 100%; height: 100%; source: root.frozen; image-fit: fill; }
-
-    // Voile autour de la sélection.
-    Rectangle { x: 0; y: 0; width: root.width; height: root.shown.y; background: #0000008c; }
-    Rectangle { x: 0; y: root.shown.y + root.shown.h; width: root.width; height: root.height - self.y; background: #0000008c; }
-    Rectangle { x: 0; y: root.shown.y; width: root.shown.x; height: root.shown.h; background: #0000008c; }
-    Rectangle { x: root.shown.x + root.shown.w; y: root.shown.y; width: root.width - self.x; height: root.shown.h; background: #0000008c; }
+    // Écran figé : l'image assombrie, et la vraie seulement dans la sélection. Bouger la sélection ne
+    // repeint que ce qui change, pas tout l'écran (le voile en quatre rectangles repeignait tout).
+    if !root.live: Image { width: 100%; height: 100%; source: root.frozen-dim; image-fit: fill; }
+    if !root.live: Rectangle {
+        x: root.shown.x; y: root.shown.y; width: root.shown.w; height: root.shown.h;
+        clip: true;
+        Image { x: -root.shown.x; y: -root.shown.y; width: root.width; height: root.height; source: root.frozen; image-fit: fill; }
+    }
+    // Enregistrement : l'écran vivant, voilé autour.
+    if root.live: Rectangle { x: 0; y: 0; width: root.width; height: root.shown.y; background: #0000008c; }
+    if root.live: Rectangle { x: 0; y: root.shown.y + root.shown.h; width: root.width; height: root.height - self.y; background: #0000008c; }
+    if root.live: Rectangle { x: 0; y: root.shown.y; width: root.shown.x; height: root.shown.h; background: #0000008c; }
+    if root.live: Rectangle { x: root.shown.x + root.shown.w; y: root.shown.y; width: root.width - self.x; height: root.shown.h; background: #0000008c; }
 
     frame := Rectangle {
         x: root.shown.x; y: root.shown.y; width: root.shown.w; height: root.shown.h;
-        animate x, y, width, height { duration: root.dragging ? 0 : Theme.fast; easing: ease-out; }
+        // Pas d'animation : chaque image animée repeindrait une grande zone.
         border-width: 1px;
         border-color: root.record ? Theme.red : Theme.fg;
         for i in 4: Rectangle {

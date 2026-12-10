@@ -51,7 +51,20 @@ fn finish(cmd: &str, file: &str, save: bool) {
     sh(&format!("{cmd} && wl-copy -t image/png < {f} && notify-send -a Screenshot -h string:image-path:{f} 'Screenshot copied' {l}", f = q(file), l = q(&label)));
 }
 
+/// DOT_TIMING : le temps de chaque étape, sur la sortie d'erreur.
+fn t(what: &str) {
+    if std::env::var_os("DOT_TIMING").is_none() { return }
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() % 100_000_000).unwrap_or(0) as f64 / 1000.0;
+    eprintln!("shot {ms:>10.1} ms  {what}");
+}
+
+/// Banc d'essai : choisit la zone sans souris (`dot ipc shot done x y w h`).
+pub fn done_ipc(x: f32, y: f32, w: f32, h: f32) {
+    done(x, y, w, h);
+}
+
 pub fn take(mode: &str, save: bool) {
+    t("start");
     if PICK.with(|p| p.borrow_mut().take()).is_some() {
         return; // une deuxième fois : annule
     }
@@ -76,9 +89,21 @@ pub fn take(mode: &str, save: bool) {
                 move || {
                     // Brut (PPM) : 40 ms, contre 250 en PNG.
                     let img = if record { None } else {
+                        t("grim");
                         std::process::Command::new("grim").args(["-t", "ppm", "-o", &screen]).arg(&frozen).status().ok()
-                            .filter(|s| s.success()).and_then(|_| image::open(&frozen).ok()).map(|i| i.to_rgba8())
+                            .filter(|s| s.success()).and_then(|_| image::open(&frozen).ok()).map(|i| {
+                                let i = i.to_rgba8();
+                                // Le voile, calculé ici (dans le fil) : 45 % de luminosité.
+                                let mut dim = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height());
+                                for p in dim.make_mut_slice() {
+                                    p.r = (p.r as u16 * 45 / 100) as u8;
+                                    p.g = (p.g as u16 * 45 / 100) as u8;
+                                    p.b = (p.b as u16 * 45 / 100) as u8;
+                                }
+                                (i, dim)
+                            })
                     };
+                    t("decoded");
                     let mons: Value = request("j/monitors").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
                     let clients: Value = request("j/clients").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
                     (screen, img, mons, clients)
@@ -89,7 +114,7 @@ pub fn take(mode: &str, save: bool) {
     }
 }
 
-fn show(screen: String, img: Option<image::RgbaImage>, mons: Value, clients: Value, save: bool, record: bool) {
+fn show(screen: String, img: Option<(image::RgbaImage, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>, mons: Value, clients: Value, save: bool, record: bool) {
     if !record && img.is_none() {
         return;
     }
@@ -111,15 +136,16 @@ fn show(screen: String, img: Option<image::RgbaImage>, mons: Value, clients: Val
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             size: (0, 0),
             exclusive: -1,
-            keyboard: KeyboardInteractivity::Exclusive,
+            keyboard: if std::env::var_os("DOT_NO_GRAB").is_some() { KeyboardInteractivity::None } else { KeyboardInteractivity::Exclusive },
             output: Some(screen),
         },
         || Shot::new().unwrap(),
     );
     win.set_live(record);
     win.set_record(record);
-    if let Some(i) = &img {
+    if let Some((i, dim)) = &img {
         win.set_frozen(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(i.as_raw(), i.width(), i.height())));
+        win.set_frozen_dim(slint::Image::from_rgba8(dim.clone()));
     }
     let r2 = rects.clone();
     win.set_windows(model(rects));
@@ -130,11 +156,13 @@ fn show(screen: String, img: Option<image::RgbaImage>, mons: Value, clients: Val
     });
     win.on_cancel(|| { PICK.with(|p| p.borrow_mut().take()); });
     win.on_done(|x, y, w, h| done(x, y, w, h));
+    t("window built");
     win.show().unwrap();
-    PICK.with(|p| *p.borrow_mut() = Some(Pick { win, image: img, save, record, monitor: (mx, my) }));
+    PICK.with(|p| *p.borrow_mut() = Some(Pick { win, image: img.map(|i| i.0), save, record, monitor: (mx, my) }));
 }
 
 fn done(x: f32, y: f32, w: f32, h: f32) {
+    t("start");
     let Some(p) = PICK.with(|p| p.borrow_mut().take()) else { return };
     let _ = p.win.hide();
     if w < 4.0 || h < 4.0 {
@@ -159,7 +187,7 @@ fn done(x: f32, y: f32, w: f32, h: f32) {
     let file = out(p.save);
     let save = p.save;
     background(
-        move || image::imageops::crop_imm(&img, cx, cy, cw, ch).to_image().save(&file).ok().map(|_| file),
+        move || { let r = image::imageops::crop_imm(&img, cx, cy, cw, ch).to_image().save(&file).ok().map(|_| file); t("png saved"); r },
         move |f| if let Some(f) = f { finish("true", &f, save) },
     );
 }

@@ -248,6 +248,7 @@ fn command(args: &[&str]) -> String {
         ["overview", "close"] => crate::overview::hide(-1),
         ["shot", "take", mode, save] => crate::shot::take(mode, *save == "true"),
         ["shot", "take", mode] => crate::shot::take(mode, false),
+        ["shot", "done", x, y, w, h] => crate::shot::done_ipc(x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0), w.parse().unwrap_or(0.0), h.parse().unwrap_or(0.0)),
         ["island", "phone", on] => each(|u| u.set_phone(*on == "true")),
         ["island", app @ ("notes" | "files" | "packages" | "monitor" | "hello")] => {
             close();
