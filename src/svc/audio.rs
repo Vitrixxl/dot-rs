@@ -101,7 +101,7 @@ pub fn start() {
     settle();
     refresh();
     std::thread::spawn(|| loop {
-        let Ok(mut child) = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let Ok(mut child) = crate::svc::tied(&mut Command::new("pactl")).arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let out = child.stdout.take().unwrap();
         let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         for line in BufReader::new(out).lines().map_while(Result::ok) {

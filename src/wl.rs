@@ -370,6 +370,9 @@ impl Surf {
         self.win.size.set(PhysicalSize::new(w, h));
         let win = self.win.window();
         win.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: self.scale() });
+        if let Some(f) = self.win.on_scale.borrow().as_ref() {
+            f(self.scale());
+        }
         win.dispatch_event(WindowEvent::Resized { size: LogicalSize::new(self.logical.0 as f32, self.logical.1 as f32) });
         self.win.dirty.set(true);
     }
@@ -487,6 +490,7 @@ impl SessionLockHandler for State {
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         self.lock = None;
+        crate::lock::session_finished();
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, s: SessionLockSurface, c: SessionLockSurfaceConfigure, _: u32) {
         self.configured(&s.wl_surface().clone(), c.new_size.0, c.new_size.1);

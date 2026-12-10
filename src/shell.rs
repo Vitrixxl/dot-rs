@@ -136,6 +136,10 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
 /// Les rappels d'un îlot vers le Rust.
 fn wire(island: &Island, name: &str) {
     let ui = island.global::<Ui>();
+    if let Some(a) = adapter(island.window()) {
+        let w = island.as_weak();
+        *a.on_scale.borrow_mut() = Some(Box::new(move |k| if let Some(i) = w.upgrade() { i.global::<Ui>().set_dpr(k) }));
+    }
     let weak = island.as_weak();
     let n = name.to_string();
     ui.on_pill(move |x, y, w, h| {

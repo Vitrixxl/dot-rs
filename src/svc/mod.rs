@@ -22,6 +22,19 @@ pub fn main_thread(f: impl FnOnce() + Send + 'static) {
     let _ = slint::invoke_from_event_loop(f);
 }
 
+/// Un programme qui doit mourir avec Dot (pactl subscribe, playerctl -F…) : sinon, à chaque relance
+/// du shell, un de plus resterait connecté (PipeWire finit par refuser les connexions).
+/// Le signal part à la mort du fil qui l'a lancé : à lancer depuis un fil qui vit autant que lui.
+pub fn tied(cmd: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        })
+    }
+}
+
 /// Lance un programme sans l'attendre, détaché de Dot.
 pub fn spawn(argv: &[&str]) {
     if argv.is_empty() {

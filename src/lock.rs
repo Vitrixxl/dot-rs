@@ -48,7 +48,13 @@ pub fn locked() -> bool {
 /// À chaque tour de boucle : verrouiller ou déverrouiller si on l'a demandé.
 pub fn poll(st: &mut State, qh: &QueueHandle<State>) {
     match WANT.with(|w| w.take()) {
-        Some(true) if !locked() && st.lock.is_none() => st.start_lock(qh),
+        Some(true) if !locked() && st.lock.is_none() => {
+            st.start_lock(qh);
+            // Les écrans tout de suite : Hyprland n'annonce « verrouillé » qu'après les avoir affichés.
+            if st.lock.is_some() {
+                screens(st);
+            }
+        }
         Some(false) => {
             st.end_lock();
             SCREENS.with(|s| s.borrow_mut().clear());
@@ -59,12 +65,25 @@ pub fn poll(st: &mut State, qh: &QueueHandle<State>) {
     }
 }
 
-/// Le compositeur a verrouillé : un écran de verrouillage par sortie.
-pub fn session_locked(st: &State) {
+/// Le compositeur a verrouillé : les écrans sont déjà là.
+pub fn session_locked(_: &State) {}
+
+/// Le compositeur a refusé ou levé le verrou : plus d'écrans.
+pub fn session_finished() {
+    SCREENS.with(|s| s.borrow_mut().clear());
+    BUFFER.with(|b| b.borrow_mut().clear());
+}
+
+/// Un écran de verrouillage par sortie.
+fn screens(st: &State) {
     crate::apps::packages::forget_password();
     crate::shell::close();
     for (name, _, _) in st.outputs() {
         let l = with_role(Role::Lock { output: name }, || Lock::new().unwrap());
+        if let Some(a) = crate::platform::adapter(l.window()) {
+            let w = l.as_weak();
+            *a.on_scale.borrow_mut() = Some(Box::new(move |k| if let Some(l) = w.upgrade() { l.global::<Ui>().set_dpr(k) }));
+        }
         wire(&l.global::<Ui>());
         l.show().unwrap();
         SCREENS.with(|s| s.borrow_mut().push(l));

@@ -24,7 +24,7 @@ thread_local! {
 pub fn start() {
     std::thread::spawn(|| loop {
         let fmt = "{{status}}\t{{playerName}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}";
-        let Ok(mut child) = Command::new("playerctl").args(["-F", "metadata", "--format", fmt]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let Ok(mut child) = crate::svc::tied(&mut Command::new("playerctl")).args(["-F", "metadata", "--format", fmt]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let out = child.stdout.take().unwrap();
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let f: Vec<&str> = line.split('\t').collect();

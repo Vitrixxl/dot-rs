@@ -23,6 +23,8 @@ export global Ui {
     in-out property <string> page: "main";
     in property <bool> here; // le panneau est ouvert sur cet écran
     in property <bool> focused; // cet écran a le focus (OSD, notifications)
+    // L'échelle de l'écran (1,25…), donnée par le Rust : Slint ne recalcule pas « 1px / 1phx » quand elle arrive.
+    in property <float> dpr: 1;
 
     // Barre
     in property <[Ws]> workspaces;
@@ -110,15 +112,17 @@ export component DotClock {
     in property <float> pitch: 17;
     in property <float> to-pitch: pitch;
     in property <float> grow: 0;
-    property <float> dpr: 1px / 1phx;
+    property <float> dpr: Ui.dpr;
     // Calé sur les pixels de l'écran ; très petit, l'arrondi se verrait.
     function px(p: float) -> float {
-        return max(2.5, p * dpr) < 3 ? max(2.5, p * dpr) : round(max(2.5, p * dpr));
+        // Pas de « a ? b : round(c) » : Slint donnerait à tout le choix le type entier de round(),
+        // et 2,5 deviendrait 2. Une somme garde le type réel.
+        return (max(2.5, p * dpr) < 3 ? 1 : 0) * max(2.5, p * dpr) + (max(2.5, p * dpr) < 3 ? 0 : 1) * round(max(2.5, p * dpr));
     }
     property <float> from-px: px(pitch);
     property <float> to-px: px(to-pitch);
-    property <length> step: (from-px + (to-px - from-px) * grow) * 1phx;
-    property <length> dot: (min(ceil(from-px) - 1, round(from-px * 0.84)) + (min(ceil(to-px) - 1, round(to-px * 0.84)) - min(ceil(from-px) - 1, round(from-px * 0.84))) * grow) * 1phx;
+    property <length> step: (from-px + (to-px - from-px) * grow) * (1px / Ui.dpr);
+    property <length> dot: (min(ceil(from-px) - 1, round(from-px * 0.84)) + (min(ceil(to-px) - 1, round(to-px * 0.84)) - min(ceil(from-px) - 1, round(from-px * 0.84))) * grow) * (1px / Ui.dpr);
     property <length> round-r: from-px < 5 && grow < 0.5 ? 0 : dot / 2;
     width: 26 * step + dot;
     height: 6 * step + dot;
@@ -131,8 +135,8 @@ export component DotClock {
             property <float> k: s.on ? 1 : 0;
             animate c, r, k { duration: 720ms; delay: j * 14ms; easing: cubic-bezier(0.6, 0, 0.1, 1); }
             // Sur les pixels de l'écran : sinon l'anticrénelage rend les petits points gris.
-            x: round((c * root.step + root.dot * (1 - k) / 2) / 1phx) * 1phx;
-            y: round((r * root.step + root.dot * (1 - k) / 2) / 1phx) * 1phx;
+            x: round((c * root.step + root.dot * (1 - k) / 2) / (1px / Ui.dpr)) * (1px / Ui.dpr);
+            y: round((r * root.step + root.dot * (1 - k) / 2) / (1px / Ui.dpr)) * (1px / Ui.dpr);
             width: root.dot * k;
             height: root.dot * k;
             border-radius: root.round-r * k;
@@ -140,7 +144,7 @@ export component DotClock {
         }
     }
     for y in [2, 4]: Rectangle {
-        x: round(13 * root.step / 1phx) * 1phx; y: round(y * root.step / 1phx) * 1phx;
+        x: round(13 * root.step / (1px / Ui.dpr)) * (1px / Ui.dpr); y: round(y * root.step / (1px / Ui.dpr)) * (1px / Ui.dpr);
         width: root.dot; height: root.dot; border-radius: root.round-r;
         background: Theme.fg;
     }
@@ -894,8 +898,8 @@ export component Island inherits Window {
     property <length> spaces-w: ws-row.preferred-width;
     property <length> status-w: status.preferred-width;
     property <length> bar-w: spaces-w + 12px + 64px + 12px + status-w + 28px;
-    property <length> bar-left: round((self.width - bar-w) / 2 / 1phx) * 1phx + 14px;
-    property <length> dock-left: round((self.width - 420px) / 2 / 1phx) * 1phx + 18px;
+    property <length> bar-left: round((self.width - bar-w) / 2 / (1px / Ui.dpr)) * (1px / Ui.dpr) + 14px;
+    property <length> dock-left: round((self.width - 420px) / 2 / (1px / Ui.dpr)) * (1px / Ui.dpr) + 18px;
 
     property <length> want-w:
         view == "osd" ? 300px : view == "notif" ? 420px : view == "launcher" ? 560px : view == "clipboard" ? 560px
@@ -908,7 +912,7 @@ export component Island inherits Window {
     if Ui.here: TouchArea { clicked => { Ui.close(); } }
 
     pill := Rectangle {
-        x: (root.width - self.width) / 2;
+        x: round((root.width - self.width) / 2 / (1px / Ui.dpr)) * (1px / Ui.dpr);
         y: root.top;
         width: root.want-w;
         height: root.want-h;
@@ -956,8 +960,9 @@ export component Island inherits Window {
                 }
                 clock := DotClock {
                     pitch: 2; to-pitch: 5; grow: root.dock;
-                    x: root.lerp(root.bar-left + root.spaces-w + 12px, root.dock-left);
-                    y: root.lerp(root.top + (root.bar-h - self.height) / 2, root.top + 44px) - root.top;
+                    // Sur les pixels de l'écran, sinon les petits points deviennent gris.
+                    x: round(root.lerp(root.bar-left + root.spaces-w + 12px, root.dock-left) / (1px / Ui.dpr)) * (1px / Ui.dpr);
+                    y: round((root.lerp(root.top + (root.bar-h - self.height) / 2, root.top + 44px) - root.top) / (1px / Ui.dpr)) * (1px / Ui.dpr);
                 }
                 status := HorizontalLayout {
                     x: root.lerp(root.bar-left + root.spaces-w + 12px + 64px + 12px, root.dock-left + 384px - self.preferred-width);
@@ -1022,7 +1027,7 @@ export component Lock inherits Window {
             border-color: Ui.lock-failed ? Theme.red : Theme.line;
             animate border-color { duration: Theme.med; }
             Rectangle {
-                x: round((field.width - field.dots-w) / 2 / 1phx) * 1phx;
+                x: round((field.width - field.dots-w) / 2 / (1px / Ui.dpr)) * (1px / Ui.dpr);
                 animate x { duration: Theme.med; easing: ease-out; }
                 y: (field.height - 8px) / 2; height: 8px;
                 for i in Ui.lock-count: Rectangle {

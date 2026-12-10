@@ -82,7 +82,7 @@ pub fn scanning(open: bool, discover: bool) {
     SCAN.with(|s| {
         let mut s = s.borrow_mut();
         if discover && s.is_none() && B.with(|b| b.borrow().on) {
-            *s = std::process::Command::new("bluetoothctl").args(["--timeout", "120", "scan", "on"])
+            *s = crate::svc::tied(&mut std::process::Command::new("bluetoothctl")).args(["--timeout", "120", "scan", "on"])
                 .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
         } else if !discover {
             if let Some(mut c) = s.take() {

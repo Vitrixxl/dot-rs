@@ -145,7 +145,7 @@ fn done(x: f32, y: f32, w: f32, h: f32) {
         let dir = home().join("Videos");
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join(format!("{}.mp4", stamp())).to_string_lossy().into_owned();
-        if let Ok(c) = std::process::Command::new("wf-recorder").args(["-g", &g, "-f", &file]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        if let Ok(c) = crate::svc::tied(&mut std::process::Command::new("wf-recorder")).args(["-g", &g, "-f", &file]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
             RECORDER.with(|r| *r.borrow_mut() = Some((c, file)));
             each(|u| u.set_recording(true));
         }

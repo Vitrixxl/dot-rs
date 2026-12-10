@@ -79,7 +79,7 @@ fn refresh(rescan: bool) {
 pub fn start() {
     refresh(false);
     std::thread::spawn(|| loop {
-        let Ok(mut child) = Command::new("nmcli").arg("monitor").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let Ok(mut child) = crate::svc::tied(&mut Command::new("nmcli")).arg("monitor").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let out = child.stdout.take().unwrap();
         for _ in BufReader::new(out).lines().map_while(Result::ok) {
             main_thread(|| refresh(false));

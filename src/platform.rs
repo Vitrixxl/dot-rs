@@ -65,6 +65,8 @@ pub struct DotWindow {
     pub input_changed: Cell<bool>,
     /// Pour un calque : l'accès au clavier voulu, appliqué au prochain tour.
     pub keyboard: Cell<Option<KeyboardInteractivity>>,
+    /// Appelé quand l'échelle de l'écran change (pour `Ui.dpr`).
+    pub on_scale: RefCell<Option<Box<dyn Fn(f32)>>>,
 }
 
 impl DotWindow {
@@ -181,6 +183,7 @@ impl Platform for DotPlatform {
             input: Cell::new(None),
             input_changed: Cell::new(true),
             keyboard: Cell::new(None),
+            on_scale: RefCell::new(None),
         });
         WINDOWS.with(|ws| ws.borrow_mut().push(w.clone()));
         Ok(w)

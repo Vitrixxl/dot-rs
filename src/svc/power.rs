@@ -133,7 +133,7 @@ fn night(on: bool) {
             let _ = c.wait();
         }
         if on {
-            *n = std::process::Command::new("hyprsunset").args(["-t", "4200"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+            *n = crate::svc::tied(&mut std::process::Command::new("hyprsunset")).args(["-t", "4200"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
         }
     });
 }
