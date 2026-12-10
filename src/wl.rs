@@ -211,8 +211,11 @@ impl State {
                 if s.win.visible.get() {
                     return true;
                 }
-                s.surface.attach(None, 0, 0);
-                s.surface.commit();
+                // Une surface de verrouillage ne se vide pas (erreur de protocole) : on la détruit seulement.
+                if !matches!(s.kind, Kind::Lock(_)) {
+                    s.surface.attach(None, 0, 0);
+                    s.surface.commit();
+                }
                 false
             });
             let wins: Vec<_> = WINDOWS.with(|ws| ws.borrow().clone());
@@ -224,7 +227,9 @@ impl State {
             WINDOWS.with(|ws| ws.borrow_mut().retain(|w| Rc::strong_count(w) > 1));
         }
         for s in &mut self.surfs {
-            if s.win.input_changed.replace(false) {
+            // Pas avant la première image : valider une surface de verrouillage vide est une erreur
+            // de protocole (Hyprland couperait Dot, et l'écran resterait verrouillé sans rien dessus).
+            if s.buffer.is_some() && s.win.input_changed.replace(false) {
                 match s.win.input.get() {
                     Some([x, y, w, h]) => {
                         if let Ok(r) = Region::new(&self.compositor) {

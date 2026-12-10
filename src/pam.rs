@@ -50,6 +50,10 @@ extern "C" fn conv(n: c_int, msgs: *mut *const PamMessage, resp: *mut *mut PamRe
 /// Vrai si `password` est celui de l'utilisateur courant. Bloquant (PAM peut attendre) : depuis un fil.
 /// Pas de test automatique : chaque échec compte pour pam_faillock, qui bloquerait le compte.
 pub fn check(password: &str) -> bool {
+    // Banc d'essai (un Hyprland imbriqué) : un mot de passe de test, sans PAM ni pam_faillock.
+    if let Ok(t) = std::env::var("DOT_LOCK_TEST_PASSWORD") {
+        return !t.is_empty() && t == password;
+    }
     let user = unsafe {
         let pw = libc::getpwuid(libc::getuid());
         if pw.is_null() { return false }
