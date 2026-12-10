@@ -103,6 +103,13 @@ export global Ui {
     in property <bool> lock-leaving;
     in property <length> lock-shake;
     callback lock-key(string, bool); // texte, Ctrl
+
+    // L'accueil (bureau vide)
+    in property <bool> home-shown;
+    in property <float> cpu; in property <float> mem;
+    in property <string> note-title; in property <string> note-text;
+    in property <string> download; in property <string> download-when;
+    callback home-open(string);
 }
 
 // ── Petites pièces ──────────────────────────────────────────────────────────
@@ -1048,6 +1055,158 @@ export component Lock inherits Window {
             alignment: center; spacing: 10px;
             VerticalLayout { alignment: center; DotBar { width: 64px; value: Ui.battery; } }
             Caps { text: round(Ui.battery * 100) + "%"; }
+        }
+    }
+}
+
+// ── L'accueil : sur un bureau vide, un tableau de bord de cartes grises ─────
+
+// Une carte : grise, arrondie, elle arrive à son tour (en diagonale) et s'enfonce un peu au clic.
+component Card inherits Rectangle {
+    in property <int> gx; in property <int> gy; in property <int> w: 1;
+    in property <length> cell; in property <length> gap;
+    in property <string> app;
+    in property <bool> shown;
+    property <float> p: shown ? 1 : 0;
+    animate p { duration: shown ? 560ms : 160ms; delay: shown ? 60ms + (gx + gy * 2) * 45ms : 0; easing: shown ? cubic-bezier(0.34, 1.32, 0.64, 1) : ease-in; }
+    x: gx * (cell + gap) + (1 - min(1, p)) * 0.04 * self.width;
+    y: gy * (cell + gap) + 22px * (1 - p);
+    width: w * cell + (w - 1) * gap;
+    height: cell;
+    opacity: clamp(p, 0, 1);
+    visible: self.opacity > 0.01;
+    border-radius: 28px;
+    background: ta.pressed ? Theme.card-hi : Theme.card;
+    border-width: 1px;
+    border-color: ta.has-hover ? #3a3a3e : Theme.line;
+    animate background, border-color { duration: Theme.fast; }
+    clip: true;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { if (root.app != "") { Ui.home-open(root.app); } } }
+    @children
+}
+
+export component Home inherits Window {
+    background: transparent;
+    property <length> cell: 150px;
+    property <length> gap: 12px;
+    property <bool> on: Ui.home-shown;
+
+    // Horloge
+    Card {
+        gx: 0; gy: 0; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "control";
+        VerticalLayout {
+            padding: 22px; spacing: 14px; alignment: center;
+            HorizontalLayout { alignment: start; DotClock { pitch: 9; } }
+            Caps { text: Ui.long-date; letter-spacing: 2px; }
+        }
+    }
+    // Batterie
+    Card {
+        gx: 2; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "monitor";
+        VerticalLayout {
+            padding: 20px; spacing: 10px;
+            Caps { text: !Ui.laptop ? "POWER" : Ui.on-battery ? "BATTERY" : "CHARGING"; }
+            Rectangle { vertical-stretch: 1; }
+            DotText { text: Ui.laptop ? round(Ui.battery * 100) + "%" : "AC"; font-size: 44px;
+                color: Ui.laptop && Ui.on-battery && Ui.battery < 0.2 ? Theme.red : Theme.fg; }
+            DotBar { value: Ui.laptop ? Ui.battery : 1; size: 6px; gap: 4px;
+                on: Ui.laptop && Ui.on-battery && Ui.battery < 0.2 ? Theme.red : Theme.fg; }
+        }
+    }
+    // Système
+    Card {
+        gx: 3; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "monitor";
+        VerticalLayout {
+            padding: 20px; spacing: 8px;
+            Caps { text: "SYSTEM"; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout { Caps { text: "CPU"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.cpu * 100) + "%"; color: Ui.cpu > 0.9 ? Theme.red : Theme.fg; } }
+            DotBar { value: Ui.cpu; size: 5px; gap: 3px; on: Ui.cpu > 0.9 ? Theme.red : Theme.fg; }
+            Rectangle { height: 4px; }
+            HorizontalLayout { Caps { text: "RAM"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.mem * 100) + "%"; color: Ui.mem > 0.9 ? Theme.red : Theme.fg; } }
+            DotBar { value: Ui.mem; size: 5px; gap: 3px; on: Ui.mem > 0.9 ? Theme.red : Theme.fg; }
+        }
+    }
+    // Agenda
+    Card {
+        gx: 0; gy: 1; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        VerticalLayout {
+            padding: 20px; spacing: 10px;
+            HorizontalLayout { Caps { text: "AGENDA"; } Rectangle { horizontal-stretch: 1; } Rectangle { width: 6px; height: 6px; y: 2px; border-radius: 3px; background: Theme.red; } }
+            if Ui.agenda.length == 0: VerticalLayout {
+                alignment: center; vertical-stretch: 1;
+                DotText { text: "FREE"; font-size: 34px; color: Theme.dim; }
+            }
+            for e[i] in Ui.agenda: HorizontalLayout {
+                spacing: 10px;
+                visible: i < 3;
+                Caps { width: 86px; text: e.when; color: e.current ? Theme.red : Theme.dim; }
+                Text { text: e.title; overflow: elide; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+    // La dernière note
+    Card {
+        gx: 2; gy: 1; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "notes";
+        VerticalLayout {
+            padding: 20px; spacing: 6px;
+            Caps { text: "NOTES"; }
+            Text { text: Ui.note-title != "" ? Ui.note-title : "No notes yet"; overflow: elide; font-family: Theme.sans; font-size: 17px; font-weight: 600; color: Theme.fg; }
+            Text { text: Ui.note-text; wrap: word-wrap; overflow: elide; vertical-stretch: 1; font-family: Theme.mono; font-size: 11px; color: Theme.dim; }
+        }
+    }
+    // Musique
+    Card {
+        gx: 0; gy: 2; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
+        HorizontalLayout {
+            padding: 18px; spacing: 16px;
+            Rectangle {
+                width: 114px; height: 114px; border-radius: 20px; background: Theme.card-hi; clip: true;
+                if Ui.has-art: Image { width: 100%; height: 100%; source: Ui.art; image-fit: cover; }
+                if !Ui.has-art: Icon { name: "music_note"; size: 40px; color: Theme.faint; }
+            }
+            VerticalLayout {
+                spacing: 4px; horizontal-stretch: 1;
+                Caps { text: Ui.has-player ? (Ui.playing ? "PLAYING" : "PAUSED") : "MUSIC"; color: Ui.playing ? Theme.red : Theme.dim; }
+                Text { text: Ui.has-player ? Ui.track : "Nothing playing"; overflow: elide; font-family: Theme.sans; font-size: 15px; font-weight: 600; color: Theme.fg; }
+                Caps { text: Ui.artist; overflow: elide; }
+                Rectangle { vertical-stretch: 1; }
+                if Ui.has-player: HorizontalLayout {
+                    spacing: 4px; alignment: start;
+                    IconButton { icon: "skip_previous"; size: 34px; clicked => { Ui.media("previous"); } }
+                    IconButton { icon: Ui.playing ? "pause" : "play_arrow"; size: 34px; active: true; clicked => { Ui.media("toggle"); } }
+                    IconButton { icon: "skip_next"; size: 34px; clicked => { Ui.media("next"); } }
+                }
+            }
+        }
+    }
+    // Réglages rapides
+    Card {
+        gx: 2; gy: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "control";
+        VerticalLayout {
+            padding: 18px; spacing: 10px;
+            Caps { text: "QUICK"; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 6px; alignment: center;
+                IconButton { icon: Ui.wifi-on ? "wifi" : "wifi_off"; size: 34px; active: Ui.wifi-on; clicked => { Ui.toggle-wifi(); } }
+                IconButton { icon: "bluetooth"; size: 34px; active: Ui.bt-on; clicked => { Ui.toggle-bt(); } }
+                IconButton { icon: "do_not_disturb_on"; size: 34px; active: Ui.dnd; clicked => { Ui.toggle-dnd(); } }
+            }
+            Caps { horizontal-alignment: center; text: Ui.wifi-name != "" ? Ui.wifi-name : "OFFLINE"; overflow: elide; }
+        }
+    }
+    // Le dernier téléchargement
+    Card {
+        gx: 3; gy: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "files";
+        VerticalLayout {
+            padding: 20px; spacing: 6px;
+            Caps { text: "DOWNLOADS"; }
+            Rectangle { vertical-stretch: 1; }
+            Icon { name: "download"; size: 30px; horizontal-alignment: left; color: Theme.fg; }
+            Text { text: Ui.download != "" ? Ui.download : "Empty"; overflow: elide; font-family: Theme.sans; font-size: 13px; color: Theme.fg; }
+            Caps { text: Ui.download-when; }
         }
     }
 }

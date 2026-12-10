@@ -49,9 +49,13 @@ pub fn with<R>(f: impl FnOnce(&mut Shell) -> R) -> R {
 
 /// Applique `f` au `Ui` de chaque îlot.
 pub fn each(f: impl Fn(&Ui)) {
-    let islands: Vec<Island> = with(|s| s.screens.iter().map(|s| s.island.clone_strong()).collect());
+    let (islands, homes): (Vec<Island>, Vec<crate::Home>) =
+        with(|s| s.screens.iter().map(|s| (s.island.clone_strong(), s.home.clone_strong())).unzip());
     for i in islands {
         f(&i.global::<Ui>());
+    }
+    for h in homes {
+        f(&h.global::<Ui>());
     }
     crate::lock::each_lock(&f);
 }
@@ -135,18 +139,24 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
                 namespace: "dot-home",
                 layer: Layer::Bottom,
                 anchor: Anchor::empty(),
-                size: (680, 160),
+                size: (640, 480),
                 exclusive: 0,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
             },
             || crate::Home::new().unwrap(),
         );
-        home.on_open(|id| match id.as_str() {
+        let hui = home.global::<Ui>();
+        hui.on_home_open(|id| match id.as_str() {
             "launcher" => open("launcher", ""),
             "control" => open("control", ""),
             app => { crate::apps::open(app); }
         });
+        crate::svc::wire(&hui);
+        if let Some(a) = adapter(home.window()) {
+            let w = home.as_weak();
+            *a.on_scale.borrow_mut() = Some(Box::new(move |k| if let Some(h) = w.upgrade() { h.global::<Ui>().set_dpr(k) }));
+        }
         if let Some(a) = adapter(home.window()) {
             a.set_input(Some([0, 0, 0, 0])); // caché au départ : la souris passe au travers
         }
@@ -252,12 +262,18 @@ fn command(args: &[&str]) -> String {
 pub fn home(name: &str, shown: bool) {
     let h = with(|s| s.screens.iter().find(|s| s.name == name).map(|s| s.home.clone_strong()));
     if let Some(h) = h {
-        if h.get_shown() != shown {
-            h.set_shown(shown);
+        let ui = h.global::<Ui>();
+        if ui.get_home_shown() != shown {
+            ui.set_home_shown(shown);
             if let Some(a) = adapter(h.window()) {
                 // Caché, il laisse passer la souris jusqu'au fond.
                 a.set_input(if shown { None } else { Some([0, 0, 0, 0]) });
             }
+            if shown {
+                crate::svc::home::refresh();
+            }
         }
     }
+    let any = with(|s| s.screens.iter().any(|s| s.home.global::<Ui>().get_home_shown()));
+    crate::svc::home::sampling(any);
 }

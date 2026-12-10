@@ -1,0 +1,91 @@
+//! Ce que montre l'accueil : processeur, mémoire, la dernière note, le dernier téléchargement.
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::shell::each;
+use crate::svc::background;
+
+thread_local! {
+    static TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    static LAST: RefCell<(u64, u64)> = const { RefCell::new((0, 0)) }; // occupé, total (jiffies)
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default())
+}
+
+/// Le fichier le plus récent d'un dossier (sans fichiers cachés), et son âge.
+fn newest(dir: &Path, ext: Option<&str>) -> Option<(PathBuf, SystemTime)> {
+    std::fs::read_dir(dir).ok()?.flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter(|e| ext.is_none_or(|x| e.path().extension().is_some_and(|y| y == x)))
+        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+        .max_by_key(|x| x.1)
+}
+
+fn ago(t: SystemTime) -> String {
+    let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
+    match s {
+        0..60 => "JUST NOW".into(),
+        60..3600 => format!("{} MIN AGO", s / 60),
+        3600..86400 => format!("{} H AGO", s / 3600),
+        _ => format!("{} D AGO", s / 86400),
+    }
+}
+
+/// La dernière note et le dernier téléchargement : relus à chaque apparition de l'accueil.
+pub fn refresh() {
+    background(
+        || {
+            let notes = std::env::var("DOT_NOTES").map(PathBuf::from).unwrap_or(home().join("Documents/Notes"));
+            let note = newest(&notes, Some("md")).map(|(p, _)| {
+                let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                // Sans l'en-tête --- … ---, les premières lignes non vides.
+                let body = text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n").map(|x| x.1)).unwrap_or(&text);
+                let lines: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty()).take(4).collect();
+                (title, lines.join("\n"))
+            }).unwrap_or_default();
+            let dl = newest(&home().join("Downloads"), None)
+                .map(|(p, t)| (p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), ago(t)))
+                .unwrap_or_default();
+            (note, dl)
+        },
+        |((title, text), (name, when))| each(|u| {
+            u.set_note_title(title.as_str().into());
+            u.set_note_text(text.as_str().into());
+            u.set_download(name.as_str().into());
+            u.set_download_when(when.as_str().into());
+        }),
+    );
+    sample();
+}
+
+fn sample() {
+    let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    let cpu: Vec<u64> = stat.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
+    let total: u64 = cpu.iter().sum();
+    let idle = cpu.get(3).copied().unwrap_or(0) + cpu.get(4).copied().unwrap_or(0);
+    let busy = total - idle;
+    let (pb, pt) = LAST.with(|l| l.replace((busy, total)));
+    let usage = if total > pt { (busy - pb) as f32 / (total - pt) as f32 } else { 0.0 };
+    let mi = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = |k: &str| mi.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    let mem = if kb("MemTotal:") > 0.0 { (1.0 - kb("MemAvailable:") / kb("MemTotal:")) as f32 } else { 0.0 };
+    each(|u| { u.set_cpu(usage.clamp(0.0, 1.0)); u.set_mem(mem); });
+}
+
+/// Processeur et mémoire toutes les 2 s, seulement tant qu'un accueil est visible.
+pub fn sampling(on: bool) {
+    TIMER.with(|t| {
+        let mut t = t.borrow_mut();
+        if on && t.is_none() {
+            let timer = slint::Timer::default();
+            timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(2), sample);
+            *t = Some(timer);
+        } else if !on {
+            *t = None;
+        }
+    });
+}
