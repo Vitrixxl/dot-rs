@@ -945,9 +945,9 @@ export component Lock inherits Window {
             Rectangle {
                 x: round((field.width - field.dots-w) / 2 / 1phx) * 1phx;
                 animate x { duration: Theme.med; easing: ease-out; }
-                y: (field.height - 8px) / 2;
+                y: (field.height - 8px) / 2; height: 8px;
                 for i in Ui.lock-count: Rectangle {
-                    x: i * 16px; width: 8px; height: 8px; border-radius: 4px;
+                    x: i * 16px; y: 0; width: 8px; height: 8px; border-radius: 4px;
                     background: Ui.lock-busy ? Theme.dim : Theme.fg;
                 }
             }
