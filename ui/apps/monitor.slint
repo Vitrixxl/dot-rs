@@ -1,0 +1,475 @@
+// Ce qui se passe dans le PC : chaque cœur, la carte graphique, la mémoire, le réseau,
+// les disques, et tous les processus, qu'on peut arrêter.
+import { Theme, Icon, Caps, Mono, DotText, DotBar } from "../common.slint";
+
+// Les courbes en points sont dessinées côté Rust (une image chacune) ; `tick` change à chaque relevé.
+export global DotCharts {
+    in-out property <int> tick;
+    pure callback draw(string, int, length, length, length, float, bool) -> image;
+}
+
+export struct MonCore { name: string, load: float, temp: float, series: string }
+export struct MonMount { name: string, free: string, full: float }
+export struct MonRow { chosen: bool, pid: string, name: string, depth: int, cmd: string, user: string, threads: string, mem: string, gpu: string, cpu: string, paused: bool }
+
+// Une courbe en points : le présent à droite. max 0 = à l'échelle de ce qu'on voit.
+component DotChart inherits Rectangle {
+    in property <string> series;
+    in property <length> pitch: 7px;
+    in property <float> max: 1;
+    in property <bool> alarm: true;
+    Image {
+        x: 0; y: 0; width: root.width; height: root.height;
+        image-fit: fill;
+        source: DotCharts.draw(root.series, DotCharts.tick, root.width, root.height, root.pitch, root.max, root.alarm);
+    }
+}
+
+component Panel inherits Rectangle { border-radius: 22px; background: Theme.card; }
+
+component Big inherits HorizontalLayout {
+    in property <float> value;
+    in property <length> size;
+    spacing: 4px;
+    alignment: start;
+    DotText { text: round(root.value * 100); font-size: root.size; color: root.value > 0.9 ? Theme.red : Theme.fg; vertical-alignment: bottom; }
+    VerticalLayout {
+        alignment: end;
+        padding-bottom: root.size * 0.2;
+        Text { text: "%"; font-family: Theme.mono; font-size: 15px; color: Theme.dim; }
+    }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> text;
+    padding-top: 5px;
+    Caps { text: root.label; horizontal-stretch: 1; }
+    Mono { text: root.text; }
+}
+
+component Gauge inherits Panel {
+    // Parts égales entre panneaux, quelle que soit la place du texte.
+    preferred-width: 1px; preferred-height: 1px; min-width: 0; min-height: 0;
+    horizontal-stretch: 1; vertical-stretch: 1;
+    in property <string> title;
+    in property <string> note;
+    in property <bool> hot;
+    in property <float> value;
+    in property <string> series;
+    in property <string> l1; in property <string> t1;
+    in property <string> l2; in property <string> t2;
+    VerticalLayout {
+        padding: 16px; spacing: 2px;
+        HorizontalLayout {
+            Caps { text: root.title; color: Theme.fg; horizontal-stretch: 1; }
+            Caps { text: root.note; color: root.hot ? Theme.red : Theme.dim; }
+        }
+        Big { value: root.value; size: 38px; }
+        DotChart { series: root.series; vertical-stretch: 1; }
+        Rectangle { height: 3px; }
+        Fact { label: root.l1; text: root.t1; }
+        Fact { label: root.l2; text: root.t2; }
+    }
+}
+
+// Un sens du réseau : le débit, sa courbe, et le total depuis le démarrage.
+component Stream inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> rate;
+    in property <string> total;
+    in property <string> series;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 6px;
+        Icon { name: root.icon; size: 15px; }
+        Text { text: root.rate; font-family: Theme.mono; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; vertical-alignment: center; }
+        Mono { text: root.total; color: Theme.dim; }
+    }
+    DotChart { series: root.series; alarm: false; max: 0; vertical-stretch: 1; }
+}
+
+component Head inherits Rectangle {
+    in property <string> key;
+    in property <string> text;
+    in property <bool> leading;
+    in property <string> sort;
+    in property <bool> up;
+    callback sort-by(string);
+    height: 24px;
+    HorizontalLayout {
+        alignment: root.leading ? LayoutAlignment.start : LayoutAlignment.end;
+        spacing: 3px;
+        if root.sort == root.key: Icon { name: root.up ? "arrow_upward" : "arrow_downward"; size: 12px; }
+        Caps { text: root.text; color: root.sort == root.key || ta.has-hover ? Theme.fg : Theme.dim; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.sort-by(root.key); } }
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    in property <bool> on;
+    in property <bool> danger;
+    callback clicked();
+    height: 34px;
+    border-radius: 17px;
+    background: root.danger ? (ta.has-hover ? Theme.red.brighter(0.15) : Theme.red) : root.on ? Theme.fg : ta.has-hover ? Theme.faint : transparent;
+    border-width: root.danger || root.on ? 0 : 1px;
+    border-color: Theme.faint;
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 8px;
+        t := Text { text: root.text; font-family: Theme.sans; font-size: 13px; color: root.on ? Theme.bg : Theme.fg; vertical-alignment: center; }
+        if root.hint != "": Text { text: root.hint; font-family: Theme.mono; font-size: 11px; color: t.color; opacity: 0.6; vertical-alignment: center; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component CoreRow inherits HorizontalLayout {
+    in property <MonCore> c;
+    spacing: 10px;
+    max-height: 40px;
+    Caps { text: root.c.name; width: 26px; }
+    VerticalLayout { alignment: center; horizontal-stretch: 1; DotChart { height: 7px; pitch: 9px; series: root.c.series; } }
+    Mono { text: round(root.c.load * 100) + "%"; width: 38px; color: root.c.load > 0.9 ? Theme.red : root.c.load > 0.05 ? Theme.fg : Theme.dim; }
+    if root.c.temp > 0: Mono { text: round(root.c.temp) + "°"; width: 30px; color: root.c.temp >= 95 ? Theme.red : Theme.dim; }
+}
+
+component Net inherits Panel {
+    // Parts égales entre panneaux, quelle que soit la place du texte.
+    preferred-width: 1px; preferred-height: 1px; min-width: 0; min-height: 0;
+    horizontal-stretch: 1; vertical-stretch: 1;
+    in property <bool> wide;
+    in property <string> addr;
+    in property <string> down;
+    in property <string> upload;
+    in property <string> down-total;
+    in property <string> up-total;
+    VerticalLayout {
+        padding: 16px; spacing: 6px;
+        HorizontalLayout {
+            Caps { text: "NETWORK"; color: Theme.fg; horizontal-stretch: 1; }
+            if root.wide: Caps { text: root.addr; }
+        }
+        Stream { icon: "south"; rate: root.down; total: root.down-total; series: "down"; }
+        Stream { icon: "north"; rate: root.upload; total: root.up-total; series: "up"; }
+    }
+}
+
+component Disks inherits Panel {
+    // Parts égales entre panneaux, quelle que soit la place du texte.
+    preferred-width: 1px; preferred-height: 1px; min-width: 0; min-height: 0;
+    horizontal-stretch: 1; vertical-stretch: 1;
+    in property <[MonMount]> mounts;
+    in property <string> read;
+    in property <string> write;
+    VerticalLayout {
+        padding: 16px; spacing: 8px;
+        HorizontalLayout {
+            Caps { text: "DISKS"; color: Theme.fg; horizontal-stretch: 1; }
+            Caps { text: "FREE"; }
+        }
+        for m in root.mounts: VerticalLayout {
+            spacing: 6px; padding-top: 4px;
+            HorizontalLayout {
+                Text { text: m.name; overflow: elide; horizontal-stretch: 1; font-family: Theme.sans; font-size: 13px; color: Theme.fg; vertical-alignment: center; }
+                Mono { text: m.free; }
+            }
+            DotBar { size: 5px; gap: 2px; off: Theme.card-hi; value: m.full; on: m.full > 0.9 ? Theme.red : Theme.fg; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Fact { label: "READ"; text: root.read; }
+        Fact { label: "WRITE"; text: root.write; }
+    }
+}
+
+export component MonitorWindow inherits Window {
+    title: "Monitor";
+    background: Theme.bg;
+    preferred-width: 1280px; preferred-height: 900px;
+
+    in property <bool> loaded;
+    // Processeur
+    in property <float> cpu;
+    in property <string> model;
+    in property <string> cpu-note;
+    in property <bool> cpu-hot;
+    in property <string> load;
+    in property <string> fan;
+    in property <string> battery;
+    in property <string> uptime;
+    in property <[MonCore]> cores-a;
+    in property <[MonCore]> cores-b;
+    // Carte graphique, mémoire, réseau, disques
+    in property <float> gpu;
+    in property <string> gpu-note;
+    in property <bool> gpu-hot;
+    in property <string> rtx;
+    in property <string> intel;
+    in property <float> mem;
+    in property <string> mem-note;
+    in property <string> cache;
+    in property <string> swap;
+    in property <string> addr;
+    in property <string> down;
+    in property <string> upload;
+    in property <string> down-total;
+    in property <string> up-total;
+    in property <[MonMount]> mounts;
+    in property <string> read;
+    in property <string> write;
+    // Processus
+    in property <[MonRow]> rows;
+    in property <int> first;
+    in property <int> total;
+    in property <string> count;
+    in property <string> view: "list";
+    in property <string> sort: "cpu";
+    in property <bool> up;
+    in-out property <string> find <=> find.text;
+    out property <int> lines: max(1, floor(table.height / 27px));
+    // Le pied
+    in property <string> headline;
+    in property <string> sub;
+    in property <bool> title-lit;
+    in property <bool> alarm;
+    in property <string> ask; // TERM, KILL, STOP : en attente de confirmation
+    in property <bool> can-act;
+    in property <bool> cur-paused;
+
+    callback key(string, bool, bool) -> bool; // texte, en train de chercher, Ctrl/Alt/Super
+    callback edited();
+    callback relines();
+    callback sort-by(string);
+    callback set-view(string);
+    callback pick(int);
+    callback stop(int);
+    callback act(string);
+    callback hover(bool);
+    callback wheel(float);
+
+    public function focus-find() { find.focus(); }
+    public function focus-keys() { keys.focus(); }
+    changed lines => { root.relines(); }
+
+    property <bool> wide: root.width >= 1250px && root.height >= 900px;
+    property <bool> roomy: root.wide || root.height >= 820px;
+    // La largeur du tableau, sans la demander à la mise en page (elle en dépend).
+    property <bool> commands: root.width - 40px - (root.wide ? max(380px, root.width * 0.23) + 10px : 0) > 900px;
+    property <length> named: root.view == "tree" ? 300px : 210px;
+
+    keys := FocusScope {
+        x: 0; y: 0; width: root.width; height: root.height;
+        // En cherchant, ces touches restent celles de la liste.
+        capture-key-pressed(e) => {
+            if find.has-focus && (e.text == Key.Escape || e.text == Key.Return || e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.PageUp || e.text == Key.PageDown) {
+                root.key(e.text, true, false);
+                return accept;
+            }
+            reject
+        }
+        key-pressed(e) => {
+            root.key(e.text, find.has-focus, e.modifiers.control || e.modifiers.alt || e.modifiers.meta) ? accept : reject
+        }
+
+        VerticalLayout {
+            x: 0; y: 0; width: root.width; height: root.height;
+            padding: 12px; spacing: 10px;
+
+            // ── Processeur ──────────────────────────────────────────────────
+            Panel {
+                height: clamp(root.height * 0.27, 220px, 290px);
+                HorizontalLayout {
+                    padding: 18px; spacing: 28px;
+                    VerticalLayout {
+                        width: 150px;
+                        Caps { text: "CPU"; color: Theme.fg; }
+                        Big { value: root.cpu; size: 60px; padding-top: 4px; }
+                        Caps { text: root.loaded ? root.cpu-note : ""; color: root.cpu-hot ? Theme.red : Theme.dim; }
+                        Rectangle { vertical-stretch: 1; }
+                        Fact { label: "LOAD"; text: root.load; }
+                        Fact { label: "FAN"; text: root.fan; }
+                        if root.battery != "": Fact { label: "BATTERY"; text: root.battery; }
+                        Fact { label: "UP"; text: root.uptime; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Caps { x: 0; y: 0; text: root.model; }
+                        DotChart { x: 0; y: 24px; width: parent.width; height: parent.height - 24px; series: "cpu"; pitch: 9px; }
+                    }
+                    // Chaque cœur : sa dernière minute en points, plus clair = plus occupé.
+                    HorizontalLayout {
+                        width: root.width * 0.42; spacing: 28px;
+                        VerticalLayout { for c in root.cores-a: CoreRow { c: c; } }
+                        VerticalLayout { for c in root.cores-b: CoreRow { c: c; } }
+                    }
+                }
+            }
+
+            if !root.wide && root.roomy: HorizontalLayout {
+                height: 200px; spacing: 10px;
+                Gauge { title: "GPU"; note: root.gpu-note; hot: root.gpu-hot; value: root.gpu; series: "gpu"; l1: "RTX"; t1: root.rtx; l2: "INTEL"; t2: root.intel; }
+                Gauge { title: "MEMORY"; note: root.mem-note; value: root.mem; series: "mem"; l1: "CACHE"; t1: root.cache; l2: "SWAP"; t2: root.swap; }
+                Net { wide: root.wide; addr: root.addr; down: root.down; upload: root.upload; down-total: root.down-total; up-total: root.up-total; }
+                Disks { mounts: root.mounts; read: root.read; write: root.write; }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                if root.wide: VerticalLayout {
+                    width: max(380px, root.width * 0.23); spacing: 10px;
+                    Gauge { title: "GPU"; note: root.gpu-note; hot: root.gpu-hot; value: root.gpu; series: "gpu"; l1: "RTX"; t1: root.rtx; l2: "INTEL"; t2: root.intel; }
+                    Gauge { title: "MEMORY"; note: root.mem-note; value: root.mem; series: "mem"; l1: "CACHE"; t1: root.cache; l2: "SWAP"; t2: root.swap; }
+                    Net { wide: root.wide; addr: root.addr; down: root.down; upload: root.upload; down-total: root.down-total; up-total: root.up-total; }
+                    Disks { mounts: root.mounts; read: root.read; write: root.write; }
+                }
+
+                // ── Processus ───────────────────────────────────────────────
+                Panel {
+                    clip: true;
+                    VerticalLayout {
+                        padding: 8px; spacing: 0;
+                        HorizontalLayout {
+                            padding-left: 4px; padding-right: 4px; padding-top: 2px; spacing: 8px;
+                            Rectangle {
+                                width: 260px; height: 34px;
+                                border-radius: 17px;
+                                background: find.has-focus ? Theme.card-hi : transparent;
+                                border-width: find.has-focus ? 0 : 1px;
+                                border-color: Theme.card-hi;
+                                Icon { x: 11px; name: "search"; size: 17px; color: Theme.dim; }
+                                find := TextInput {
+                                    x: 35px; width: parent.width - 47px; height: parent.height;
+                                    single-line: true;
+                                    vertical-alignment: center;
+                                    font-family: Theme.sans; font-size: 14px;
+                                    color: Theme.fg;
+                                    selection-background-color: Theme.red;
+                                    edited => { root.edited(); }
+                                }
+                                if find.text == "": Text {
+                                    x: find.x; height: parent.height; vertical-alignment: center;
+                                    text: "Find a process";
+                                    font-family: Theme.sans; font-size: 14px; color: Theme.dim;
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            HorizontalLayout { padding-right: 8px; Caps { text: root.count; } }
+                            Btn { text: "List"; on: root.view == "list"; clicked => { root.set-view("list"); } }
+                            Btn { text: "Tree"; on: root.view == "tree"; clicked => { root.set-view("tree"); } }
+                            Btn { text: "Apps"; on: root.view == "apps"; clicked => { root.set-view("apps"); } }
+                        }
+
+                        HorizontalLayout {
+                            padding-top: 10px; height: 34px; spacing: 14px;
+                            Head { key: "pid"; text: root.view == "apps" ? "COUNT" : "PID"; width: 72px; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            Head { key: "name"; text: "NAME"; leading: true; preferred-width: root.named; horizontal-stretch: root.commands ? 0 : 1; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            if root.commands: Caps { text: "COMMAND"; horizontal-stretch: 1; }
+                            Head { key: "user"; text: "USER"; leading: true; width: 96px; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            Head { key: "threads"; text: "THREADS"; width: 72px; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            Head { key: "mem"; text: "MEMORY"; width: 84px; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            Head { key: "gpu"; text: "GPU %"; width: 62px; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            Head { key: "cpu"; text: "CPU %"; width: 62px; sort: root.sort; up: root.up; sort-by(k) => { root.sort-by(k); } }
+                            Rectangle { width: 26px; }
+                        }
+
+                        // Des lignes fixes sur lesquelles la liste défile, comme dans un terminal.
+                        table := Rectangle {
+                            vertical-stretch: 1;
+                            TouchArea {
+                                scroll-event(e) => {
+                                    root.wheel(e.delta-y / 1px);
+                                    accept
+                                }
+                            }
+                            for r[i] in root.rows: Rectangle {
+                                y: i * 27px; height: 27px;
+                                border-radius: 9px;
+                                background: r.chosen ? Theme.fg : over.has-hover || xa.has-hover ? Theme.card-hi : transparent;
+                                over := TouchArea {
+                                    changed has-hover => { root.hover(self.has-hover); }
+                                    pointer-event(e) => {
+                                        if e.kind == PointerEventKind.down { root.pick(i); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 14px;
+                                    Mono { text: r.pid; width: 72px; color: r.chosen ? Theme.bg : Theme.dim; }
+                                    HorizontalLayout {
+                                        preferred-width: root.named; horizontal-stretch: root.commands ? 0 : 1;
+                                        padding-left: r.depth * 14px;
+                                        Text {
+                                            text: r.name; overflow: elide; vertical-alignment: center;
+                                            font-family: Theme.sans; font-size: 13px;
+                                            color: r.chosen ? Theme.bg : r.paused ? Theme.dim : Theme.fg;
+                                        }
+                                    }
+                                    if root.commands: Text {
+                                        text: r.cmd; overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
+                                        font-family: Theme.mono; font-size: 11px;
+                                        color: r.chosen ? Theme.faint : Theme.dim;
+                                    }
+                                    Text { text: r.user; overflow: elide; vertical-alignment: center; width: 96px; font-family: Theme.sans; font-size: 12px; color: r.chosen ? Theme.bg : Theme.dim; }
+                                    Mono { text: r.threads; width: 72px; color: r.chosen ? Theme.bg : root.sort == "threads" ? Theme.fg : Theme.dim; }
+                                    Mono { text: r.mem; width: 84px; color: r.chosen ? Theme.bg : root.sort == "mem" ? Theme.fg : Theme.dim; }
+                                    Mono { text: r.gpu; width: 62px; color: r.chosen ? Theme.bg : root.sort == "gpu" ? Theme.fg : Theme.dim; }
+                                    Mono { text: r.cpu; width: 62px; color: r.chosen ? Theme.bg : root.sort == "cpu" ? Theme.fg : Theme.dim; }
+                                    // La croix : arrêter ce processus.
+                                    Rectangle {
+                                        width: 26px;
+                                        Icon {
+                                            name: "close"; size: 17px;
+                                            opacity: r.chosen || over.has-hover || xa.has-hover ? 1 : 0;
+                                            color: xa.has-hover ? Theme.red : r.chosen ? Theme.bg : Theme.dim;
+                                        }
+                                        xa := TouchArea { mouse-cursor: pointer; clicked => { root.stop(i); } }
+                                    }
+                                }
+                            }
+                            if root.total > root.lines: Rectangle {
+                                x: parent.width + 2px; width: 3px; border-radius: 1.5px;
+                                height: max(24px, parent.height * root.lines / max(1, root.total));
+                                y: (parent.height - self.height) * root.first / max(1, root.total - root.lines);
+                                background: Theme.faint;
+                            }
+                            if root.loaded && root.total == 0: Text {
+                                text: "No process matches “" + root.find + "”";
+                                font-family: Theme.sans; font-size: 14px; color: Theme.dim;
+                            }
+                        }
+
+                        // ── Le processus choisi, et de quoi l'arrêter ───────
+                        VerticalLayout {
+                            padding-top: 6px;
+                            Rectangle {
+                                height: 62px;
+                                border-radius: 16px;
+                                background: Theme.card-hi;
+                                HorizontalLayout {
+                                    padding-left: 18px; padding-right: 12px; spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center; spacing: 5px; horizontal-stretch: 1;
+                                        Text { text: root.headline; overflow: elide; font-family: Theme.sans; font-size: 14px; color: root.title-lit ? Theme.fg : Theme.dim; }
+                                        Text { text: root.sub; overflow: elide; font-family: Theme.mono; font-size: 11px; color: root.alarm ? #ff5a60 : Theme.dim; }
+                                    }
+                                    if root.ask != "": VerticalLayout { alignment: center; Btn { text: "Cancel"; hint: "Esc"; clicked => { root.act("cancel"); } } }
+                                    if root.ask != "": VerticalLayout {
+                                        alignment: center;
+                                        Btn {
+                                            text: root.ask == "TERM" ? "Quit" : root.ask == "KILL" ? "Kill" : "Pause";
+                                            hint: "↵"; danger: root.ask == "KILL"; on: !self.danger;
+                                            clicked => { root.act("confirm"); }
+                                        }
+                                    }
+                                    if root.ask == "" && root.can-act: VerticalLayout { alignment: center; Btn { text: root.cur-paused ? "Resume" : "Pause"; hint: "P"; clicked => { root.act("pause"); } } }
+                                    if root.ask == "" && root.can-act: VerticalLayout { alignment: center; Btn { text: "Quit"; hint: "T"; clicked => { root.act("term"); } } }
+                                    if root.ask == "" && root.can-act: VerticalLayout { alignment: center; Btn { text: "Kill"; hint: "K"; danger: true; clicked => { root.act("kill"); } } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
