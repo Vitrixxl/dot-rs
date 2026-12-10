@@ -7,8 +7,10 @@ mod pam;
 mod svc;
 mod hypr;
 mod ipc;
+mod overview;
 mod platform;
 mod shell;
+mod shot;
 mod wallpaper;
 mod wl;
 

@@ -1,0 +1,79 @@
+// Captures : sur l'écran figé, une zone (glisser) ou une fenêtre (cliquer) ; pour l'enregistrement, l'écran vivant.
+import { Theme, Caps } from "common.slint";
+
+export struct ShotRect { x: length, y: length, w: length, h: length }
+
+export component Shot inherits Window {
+    background: transparent;
+    in property <image> frozen;
+    in property <bool> live; // enregistrement : rien de figé
+    in property <bool> record;
+    in property <[ShotRect]> windows; // de la plus récemment active à la plus ancienne
+    callback done(length, length, length, length);
+    callback cancel();
+
+    property <bool> dragging;
+    property <length> sx; property <length> sy;
+    property <ShotRect> sel;
+    property <ShotRect> hover: { x: 0, y: 0, w: root.width, h: root.height };
+    property <ShotRect> shown: dragging ? sel : hover;
+
+    if !root.live: Image { width: 100%; height: 100%; source: root.frozen; image-fit: fill; }
+
+    // Voile autour de la sélection.
+    Rectangle { x: 0; y: 0; width: root.width; height: root.shown.y; background: #0000008c; }
+    Rectangle { x: 0; y: root.shown.y + root.shown.h; width: root.width; height: root.height - self.y; background: #0000008c; }
+    Rectangle { x: 0; y: root.shown.y; width: root.shown.x; height: root.shown.h; background: #0000008c; }
+    Rectangle { x: root.shown.x + root.shown.w; y: root.shown.y; width: root.width - self.x; height: root.shown.h; background: #0000008c; }
+
+    frame := Rectangle {
+        x: root.shown.x; y: root.shown.y; width: root.shown.w; height: root.shown.h;
+        animate x, y, width, height { duration: root.dragging ? 0 : Theme.fast; easing: ease-out; }
+        border-width: 1px;
+        border-color: root.record ? Theme.red : Theme.fg;
+        for i in 4: Rectangle {
+            x: (Math.mod(i, 2) == 1 ? parent.width : 0) - 3.5px;
+            y: (i > 1 ? parent.height : 0) - 3.5px;
+            width: 7px; height: 7px; border-radius: 3.5px;
+            background: root.record ? Theme.red : Theme.fg;
+        }
+        if parent.height < root.height - 60px: Rectangle {
+            y: parent.height + 10px; x: (parent.width - self.width) / 2;
+            height: 24px; width: size.preferred-width + 20px; border-radius: 12px; background: Theme.bg;
+            size := Caps { text: (root.record ? "● REC  " : "") + round(root.shown.w / 1px) + " × " + round(root.shown.h / 1px); color: Theme.fg; }
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => { if (e.text == Key.Escape) { root.cancel(); } accept }
+    }
+    init => { fs.focus(); }
+
+    TouchArea {
+        mouse-cursor: crosshair;
+        moved => {
+            if (self.pressed) {
+                if (!root.dragging && (abs(self.mouse-x - root.sx) > 4px || abs(self.mouse-y - root.sy) > 4px)) { root.dragging = true; }
+                root.sel = { x: min(self.mouse-x, root.sx), y: min(self.mouse-y, root.sy), w: abs(self.mouse-x - root.sx), h: abs(self.mouse-y - root.sy) };
+            } else {
+                root.hover = root.pick(self.mouse-x, self.mouse-y);
+            }
+        }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                if (e.button == PointerEventButton.right) { root.cancel(); return; }
+                root.sx = self.mouse-x; root.sy = self.mouse-y;
+            }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                if (root.dragging) { root.done(root.sel.x, root.sel.y, root.sel.w, root.sel.h); }
+                else {
+                    root.hover = root.pick(self.mouse-x, self.mouse-y);
+                    root.done(root.hover.x, root.hover.y, root.hover.w, root.hover.h);
+                }
+            }
+        }
+    }
+
+    // La fenêtre sous le curseur, sinon tout l'écran.
+    pure callback pick(length, length) -> ShotRect;
+}

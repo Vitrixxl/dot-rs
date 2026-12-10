@@ -186,7 +186,8 @@ pub fn apply() {
         ui.set_mode(mode.as_str().into());
         ui.set_page(page.as_str().into());
         if let Some(a) = adapter(i.window()) {
-            a.set_keyboard(if here { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+            let grab = here && std::env::var_os("DOT_NO_GRAB").is_none();
+            a.set_keyboard(if grab { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             if here {
                 a.set_input(None);
             }
@@ -205,6 +206,11 @@ fn command(args: &[&str]) -> String {
         ["island", "clipboard"] => toggle("clipboard", ""),
         ["island", "close"] => close(),
         ["lock", "lock"] => crate::lock::lock(),
+        ["overview", "toggle"] => crate::overview::toggle(),
+        ["overview", "open"] => crate::overview::show(),
+        ["overview", "close"] => crate::overview::hide(-1),
+        ["shot", "take", mode, save] => crate::shot::take(mode, *save == "true"),
+        ["shot", "take", mode] => crate::shot::take(mode, false),
         ["island", "phone", on] => each(|u| u.set_phone(*on == "true")),
         ["island", app @ ("notes" | "files" | "packages" | "monitor" | "hello")] => {
             close();

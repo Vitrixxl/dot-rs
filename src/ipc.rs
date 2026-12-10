@@ -14,6 +14,8 @@ pub fn path() -> PathBuf {
 }
 
 pub fn send(args: &[String]) -> anyhow::Result<()> {
+    // `dot ipc call island control`, comme `qs ipc call …` : le « call » est facultatif.
+    let args = if args.first().is_some_and(|a| a == "call") { &args[1..] } else { args };
     let mut s = UnixStream::connect(path())?;
     writeln!(s, "{}", args.join("\u{1f}"))?;
     let mut reply = String::new();

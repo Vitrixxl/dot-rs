@@ -1,0 +1,95 @@
+// Vue d'ensemble : les bureaux de l'écran. L'écran actuel rétrécit jusqu'à sa place, les autres
+// arrivent l'un après l'autre ; celui qu'on choisit grandit jusqu'à remplir l'écran.
+import { Theme, Icon, Caps } from "common.slint";
+
+export struct OvWin { x: float, y: float, w: float, h: float, icon: image, has-icon: bool, address: string, floating: bool }
+export struct OvWs { id: int, name: string, current: bool, wins: [OvWin], shot: image, has-shot: bool }
+
+export component Overview inherits Window {
+    background: transparent;
+    in property <[OvWs]> spaces; // le dernier est « nouveau » (id 0)
+    in property <bool> shown;
+    in property <int> chosen: -1; // index du bureau choisi en partant, -1 : aucun
+    callback go(int); // index
+    callback focus-window(string); callback close-window(string);
+    callback move-window(string, int); // adresse, index du bureau
+    callback leave();
+
+    property <int> count: spaces.length;
+    property <int> cols: count <= 4 ? 2 : count <= 9 ? 3 : 4;
+    property <int> rows: ceil(count / cols);
+    property <length> card-w: min(620px, (root.width * 0.86 - (cols - 1) * 28px) / cols);
+    property <length> card-h: card-w * root.height / root.width;
+    property <length> grid-w: cols * card-w + (cols - 1) * 28px;
+    property <length> grid-h: rows * (card-h + 30px) + (rows - 1) * 28px;
+    property <float> k: card-w / root.width;
+    property <int> dragging: -1;
+
+    Rectangle {
+        background: Theme.bg;
+        opacity: root.shown ? 0.94 : 0;
+        animate opacity { duration: Theme.med; easing: ease-out; }
+        TouchArea { clicked => { root.leave(); } }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.leave(); return accept; }
+            root.digit(e.text);
+            accept
+        }
+    }
+    init => { fs.focus(); }
+    pure callback digit(string);
+
+    for s[i] in root.spaces: card := Rectangle {
+        property <length> gx: (root.width - root.grid-w) / 2 + Math.mod(i, root.cols) * (root.card-w + 28px);
+        property <length> gy: (root.height - root.grid-h) / 2 + floor(i / root.cols) * (root.card-h + 30px + 28px);
+        property <bool> is-new: s.id == 0;
+        // Le héros : à l'ouverture l'écran actuel ; en partant, celui qu'on a choisi.
+        property <bool> hero: root.chosen >= 0 ? root.chosen == i : s.current;
+        // 0 : plein écran (héros) ou absent (les autres) ; 1 : à sa place.
+        property <float> p: root.shown && root.chosen < 0 ? 1 : 0;
+        animate p { duration: self.hero ? Theme.slow : Theme.med; delay: root.shown && !self.hero ? 60ms + i * 35ms : 0; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+        property <float> full: root.width / root.card-w;
+        property <float> s-scale: hero ? full + (1 - full) * p : 0.9 + 0.1 * p;
+        property <length> cw: root.card-w * s-scale;
+        property <length> ch: root.card-h * s-scale;
+        x: hero ? (gx + root.card-w / 2) * p + root.width / 2 * (1 - p) - cw / 2 : gx + (root.card-w - cw) / 2;
+        y: hero ? (gy + root.card-h / 2) * p + root.height / 2 * (1 - p) - ch / 2 : gy + (root.card-h - ch) / 2 + 24px * (1 - p);
+        width: cw; height: ch + 30px * s-scale;
+        opacity: hero ? 1 : p;
+        z: hero ? 5 : 0;
+        frame := Rectangle {
+            x: 0; y: 0; width: parent.width; height: card.ch;
+            border-radius: 18px * (card.hero ? card.p : 1);
+            clip: true;
+            background: card.is-new ? transparent : Theme.surface;
+            border-width: card.hero && card.p < 0.5 ? 0 : s.current ? 2px : 1px;
+            border-color: s.current ? Theme.fg : Theme.line;
+            if s.has-shot: Image { width: 100%; height: 100%; source: s.shot; image-fit: fill; }
+            if card.is-new: Icon { name: "add"; size: 34px; color: Theme.faint; }
+            TouchArea { clicked => { root.go(i); } }
+            for w in s.wins: Rectangle {
+                x: w.x * parent.width; y: w.y * parent.height;
+                width: w.w * parent.width; height: w.h * parent.height;
+                border-radius: 8px;
+                background: s.has-shot ? transparent : Theme.card;
+                border-width: wta.has-hover ? 1px : 0;
+                border-color: Theme.fg;
+                if !s.has-shot && w.has-icon: Image { width: min(parent.width, parent.height) * 0.4; height: self.width; source: w.icon; }
+                wta := TouchArea {
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.up && e.button == PointerEventButton.middle) { root.close-window(w.address); }
+                    }
+                    clicked => { root.focus-window(w.address); }
+                }
+            }
+        }
+        Caps {
+            y: card.ch + 10px; x: 0; width: parent.width; horizontal-alignment: center;
+            opacity: card.p;
+            text: card.is-new ? "NEW" : s.name;
+            color: s.current ? Theme.fg : Theme.dim;
+        }
+    }
+}
