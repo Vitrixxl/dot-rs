@@ -41,6 +41,12 @@ thread_local! {
     pub static STANDALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Le chemin d'un script de `backends/` (notes.py, files.py…).
+pub fn backend(script: &str) -> std::path::PathBuf {
+    let dir = std::env::var("DOT_BACKENDS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/backends").into());
+    std::path::Path::new(&dir).join(script)
+}
+
 fn title(name: &str) -> String {
     let mut c = name.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
