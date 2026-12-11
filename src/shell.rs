@@ -173,6 +173,16 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
     }
 }
 
+/// Un écran disparaît : son îlot et son accueil partent avec lui (rebranché, il en retrouvera).
+pub fn output_gone(name: &str) {
+    let gone = with(|s| s.screens.iter().position(|x| x.name == name).map(|i| s.screens.remove(i)));
+    if let Some(screen) = gone {
+        let _ = screen.island.hide();
+        let _ = screen.home.hide();
+        home(name, false);
+    }
+}
+
 /// Les rappels d'un îlot vers le Rust.
 fn wire(island: &Island, name: &str) {
     let ui = island.global::<Ui>();

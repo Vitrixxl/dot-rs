@@ -262,6 +262,10 @@ impl State {
         let role = win.role.borrow().clone();
         let (kind, logical) = match role {
             Role::Layer { namespace, layer, anchor, size, exclusive, keyboard, output } => {
+                // Son écran n'existe plus (débranché) : pas de surface, sinon elle atterrirait sur un autre écran.
+                if output.as_ref().is_some_and(|n| self.output_named(n).is_none()) {
+                    return;
+                }
                 let out = output.and_then(|n| self.output_named(&n));
                 let Some(shell) = self.layer_shell.as_ref() else { return };
                 let l = shell.create_layer_surface(qh, surface.clone(), layer, Some(namespace), out.as_ref());
@@ -468,7 +472,11 @@ impl OutputHandler for State {
             crate::shell::outputs_changed(self, qh);
         }
     }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, o: wl_output::WlOutput) {
+        if let Some(name) = self.output.info(&o).and_then(|i| i.name) {
+            crate::shell::output_gone(&name);
+        }
+    }
 }
 
 impl LayerShellHandler for State {
