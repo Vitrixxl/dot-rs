@@ -10,6 +10,7 @@ install -m755 "$here/target/release/dot" ~/.local/bin/dotsh.new
 mv ~/.local/bin/dotsh.new ~/.local/bin/dotsh
 pkill -x dotsh || true
 sleep 2
-pgrep -x dotsh >/dev/null || hyprctl dispatch "hl.dsp.exec_cmd(\"$HOME/.local/bin/dot-shell\")" >/dev/null
+# Le superviseur tient ce verrou ; s'il est libre, il est mort (pgrep compterait aussi un dotsh zombie).
+flock -n "${XDG_RUNTIME_DIR:-/tmp}/dot-shell.run" true && hyprctl dispatch "hl.dsp.exec_cmd(\"$HOME/.local/bin/dot-shell\")" >/dev/null
 sleep 1
-pgrep -x dotsh
+pgrep -r R,S,D -x dotsh

@@ -65,7 +65,7 @@ pub fn done_ipc(x: f32, y: f32, w: f32, h: f32) {
 
 pub fn take(mode: &str, save: bool) {
     t("start");
-    if PICK.with(|p| p.borrow_mut().take()).is_some() {
+    if cancel() {
         return; // une deuxième fois : annule
     }
     if mode == "record" && RECORDER.with(|r| r.borrow().is_some()) {
@@ -154,11 +154,20 @@ fn show(screen: String, img: Option<(image::RgbaImage, slint::SharedPixelBuffer<
         let full = weak.upgrade().map(|w| { let s = w.window().size().to_logical(w.window().scale_factor()); ShotRect { x: 0.0, y: 0.0, w: s.width, h: s.height } });
         r2.iter().find(|r| x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h).cloned().or(full).unwrap_or_default()
     });
-    win.on_cancel(|| { PICK.with(|p| p.borrow_mut().take()); });
+    win.on_cancel(|| { cancel(); });
     win.on_done(|x, y, w, h| done(x, y, w, h));
     t("window built");
+    cancel(); // deux captures lancées coup sur coup : une seule à l'écran
     win.show().unwrap();
     PICK.with(|p| *p.borrow_mut() = Some(Pick { win, image: img.map(|i| i.0), save, record, monitor: (mx, my) }));
+}
+
+/// Ferme la capture en cours, s'il y en a une. La cacher est nécessaire : une fenêtre montrée reste
+/// à l'écran (et garde le clavier) même quand plus rien ne la tient.
+fn cancel() -> bool {
+    let Some(p) = PICK.with(|p| p.borrow_mut().take()) else { return false };
+    let _ = p.win.hide();
+    true
 }
 
 fn done(x: f32, y: f32, w: f32, h: f32) {
