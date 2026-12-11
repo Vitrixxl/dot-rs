@@ -1362,19 +1362,34 @@ component QuickW inherits Rectangle {
     }
 }
 
-// Musique : à plat dans une carte basse, la pochette en grand dans une carte haute.
+// Musique : à plat dans une carte basse, la pochette en grand dans une carte haute. Dès qu'il y a
+// la place (carte large ou haute), le volume s'y règle aussi ; le tout reste centré.
+component MusicVolume inherits Slider {
+    height: 42px;
+    background: #232326;
+    icon: Ui.muted ? "volume_off" : "volume_up";
+    value: Ui.muted ? 0 : Ui.volume;
+    moved(v) => { Ui.set-volume(v); }
+    icon-clicked => { Ui.toggle-mute(); }
+}
 component MusicInfo inherits VerticalLayout {
+    in property <int> volume; // 0 : pas de curseur, 1 : à côté des boutons, 2 : dessous
     spacing: 3px;
     Caps { text: Ui.has-player ? (Ui.playing ? "PLAYING" : "PAUSED") : "MUSIC"; color: Ui.playing ? Theme.red : Theme.dim; }
     Text { text: Ui.has-player ? Ui.track : "Nothing playing"; overflow: elide; font-family: Theme.sans; font-size: 15px; font-weight: 600; color: Theme.fg; }
     Caps { text: Ui.artist; overflow: elide; }
     Rectangle { vertical-stretch: 1; }
     HorizontalLayout {
-        spacing: 6px; alignment: start;
+        spacing: 6px;
         IconButton { icon: "skip_previous"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("previous"); } }
         IconButton { icon: Ui.playing ? "pause" : "play_arrow"; size: 42px; active: Ui.has-player; clicked => { Ui.media("toggle"); } }
         IconButton { icon: "skip_next"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("next"); } }
+        if root.volume == 1: Rectangle { width: 6px; }
+        if root.volume == 1: MusicVolume { horizontal-stretch: 1; }
+        if root.volume != 1: Rectangle { horizontal-stretch: 1; }
     }
+    if root.volume == 2: Rectangle { height: 5px; }
+    if root.volume == 2: MusicVolume { }
 }
 component MusicArt inherits Rectangle {
     border-radius: 20px; background: Theme.card-hi; clip: true;
@@ -1383,17 +1398,22 @@ component MusicArt inherits Rectangle {
 }
 component MusicW inherits Rectangle {
     property <bool> tall: self.height > 250px;
+    property <bool> wide: self.width > 440px;
+    // Ce qui reste à côté de la pochette, sans dépasser une largeur lisible.
+    property <length> beside: self.width - 32px - 16px - (self.height - 32px);
     if !root.tall: HorizontalLayout {
-        padding: 16px; spacing: 16px;
+        padding: 16px; spacing: 16px; alignment: center;
         MusicArt { width: self.height; }
-        MusicInfo { horizontal-stretch: 1; }
+        MusicInfo { width: min(root.beside, 460px); volume: root.wide ? 1 : 0; }
     }
     if root.tall: VerticalLayout {
         padding: 16px; spacing: 14px;
         HorizontalLayout { alignment: center; vertical-stretch: 1;
-            MusicArt { width: min(root.width - 32px, root.height - 32px - 14px - 104px); height: self.width; }
+            MusicArt { width: min(root.width - 32px, root.height - 32px - 14px - info.height); height: self.width; }
         }
-        MusicInfo { height: 104px; }
+        HorizontalLayout { alignment: center;
+            info := MusicInfo { width: min(root.width - 32px, 460px); height: root.wide ? 104px : 151px; volume: root.wide ? 1 : 2; }
+        }
     }
 }
 
