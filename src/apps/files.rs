@@ -515,6 +515,13 @@ fn go(s: &mut St, ui: &FilesWindow, path: &str, no_history: bool, select: Option
     while path.len() > 1 && path.ends_with('/') {
         path.pop();
     }
+    // Un fichier : son dossier, le fichier sélectionné.
+    let mut select = select;
+    if Path::new(&path).is_file() {
+        if let Some(parent) = Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned()) {
+            select = Some(std::mem::replace(&mut path, if parent.is_empty() { "/".into() } else { parent }));
+        }
+    }
     if path != s.dir && !no_history {
         s.back.push(s.dir.clone());
         s.forward.clear();
