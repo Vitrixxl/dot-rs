@@ -34,7 +34,7 @@ use smithay_client_toolkit::{
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
     globals::{GlobalList, registry_queue_init},
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    protocol::{wl_data_device, wl_data_device_manager, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1};
 use wayland_protocols::wp::fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1};
@@ -92,7 +92,13 @@ pub struct State {
     surfs: Vec<Surf>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer_on: Option<wl_surface::WlSurface>,
+    pub(crate) pointer_on: Option<wl_surface::WlSurface>,
+    // Glisser des fichiers vers d'autres applis (drag.rs).
+    pub(crate) data_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    pub(crate) data_device: Option<wl_data_device::WlDataDevice>,
+    pub(crate) seat_obj: Option<wl_seat::WlSeat>,
+    pub(crate) press_serial: u32,
+    pub(crate) drag: Option<crate::drag::Drag>,
     keyboard_on: Option<wl_surface::WlSurface>,
     // La répétition des touches, faite ici : celle de sctk peut retirer son minuteur pendant que calloop
     // en retire déjà un (« RefCell already borrowed », plantage du 2026-12-10).
@@ -146,6 +152,11 @@ pub fn run() -> Result<()> {
         pointer: None,
         keyboard: None,
         pointer_on: None,
+        data_manager: bind(&globals, &qh, 3),
+        data_device: None,
+        seat_obj: None,
+        press_serial: 0,
+        drag: None,
         keyboard_on: None,
         repeat_info: (600, 25),
         repeat: None,
@@ -163,6 +174,7 @@ pub fn run() -> Result<()> {
     while !state.exit {
         slint::platform::update_timers_and_animations();
         crate::lock::poll(&mut state, &qh);
+        state.poll_drag(&qh);
         state.sync(&qh);
         state.render(&qh);
         for w in state.wallpapers.iter_mut() {
@@ -359,6 +371,10 @@ impl State {
         }
     }
 
+    /// La fenêtre Slint derrière une surface.
+    pub(crate) fn window_of(&self, surface: &wl_surface::WlSurface) -> Option<Rc<DotWindow>> {
+        self.surfs.iter().find(|s| &s.surface == surface).map(|s| s.win.clone())
+    }
     pub fn pool(&mut self) -> &mut SlotPool {
         &mut self.pool
     }
@@ -533,6 +549,7 @@ impl SeatHandler for State {
     }
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
+        self.seat_obj.get_or_insert_with(|| seat.clone());
         if cap == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat.get_keyboard(qh, &seat, None).ok();
         }
@@ -566,6 +583,9 @@ impl PointerHandler for State {
             for w in self.wallpapers.iter_mut() {
                 w.pointer(&e.surface, &e.kind, e.position);
             }
+            if matches!(e.kind, PointerEventKind::Press { .. }) {
+                self.end_drag(); // un clic : s'il restait un glisser en mémoire, il est fini depuis longtemps
+            }
             let Some(s) = self.surfs.iter().find(|s| s.surface == e.surface) else { continue };
             // L'accueil couvre le fond : il lui passe la souris, pour que les points s'allument toujours.
             if let crate::platform::Role::Layer { namespace: "dot-home", output: Some(out), .. } = &*s.win.role.borrow() {
@@ -585,10 +605,16 @@ impl PointerHandler for State {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.pointer_on = None;
-                    win.dispatch_event(WindowEvent::PointerExited);
+                    // Un glisser vient d'en partir : Slint garde le sien, drag.rs lui dira la suite.
+                    if !self.dragging_from(&e.surface) {
+                        win.dispatch_event(WindowEvent::PointerExited);
+                    }
                 }
                 PointerEventKind::Motion { .. } => win.dispatch_event(WindowEvent::PointerMoved { position }),
-                PointerEventKind::Press { button, .. } => win.dispatch_event(WindowEvent::PointerPressed { position, button: button_of(button) }),
+                PointerEventKind::Press { button, serial, .. } => {
+                    self.press_serial = serial;
+                    win.dispatch_event(WindowEvent::PointerPressed { position, button: button_of(button) })
+                }
                 PointerEventKind::Release { button, .. } => win.dispatch_event(WindowEvent::PointerReleased { position, button: button_of(button) }),
                 PointerEventKind::Axis { horizontal, vertical, .. } => {
                     let d = |a: smithay_client_toolkit::seat::pointer::AxisScroll| {

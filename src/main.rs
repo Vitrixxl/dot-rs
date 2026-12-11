@@ -14,6 +14,7 @@ mod shell;
 mod shot;
 mod wallpaper;
 mod wl;
+mod drag;
 
 slint::include_modules!();
 

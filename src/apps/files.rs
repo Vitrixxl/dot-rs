@@ -156,6 +156,11 @@ fn wire(f: &Files) {
         d.set_file_paths([PathBuf::from(path.as_str())]);
         d
     });
+    f.on_drag_out(|path| {
+        // Une case choisie qu'on glisse emporte tout le choix.
+        let paths = with(|s, _| if s.sel.contains(path.as_str()) { picked(s).iter().map(|e| e.path.clone()).collect() } else { vec![path.to_string()] });
+        crate::drag::start(paths.unwrap_or_default());
+    });
     f.on_dropped(|dest, data| {
         let Ok(dragged) = data.file_paths() else { return };
         let dragged: Vec<String> = dragged.map(|p| p.to_string_lossy().into_owned()).collect();

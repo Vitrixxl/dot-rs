@@ -59,6 +59,7 @@ export global Files {
     callback menu-run(string);
     pure callback drag-data(string) -> data-transfer;
     callback dropped(string, data-transfer);
+    callback drag-out(string);
 }
 
 // Dessinés plutôt qu'empruntés : un dossier à onglet, une page qui porte son extension.
@@ -264,6 +265,8 @@ component Entry inherits Rectangle {
     DragArea {
         allow-move: true;
         data: Files.drag-data(root.file.path);
+        // Le même geste sort aussi de la fenêtre : vers le navigateur, un terminal…
+        changed dragging => { if (self.dragging) { Files.drag-out(root.file.path); } }
         ta := TouchArea {
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down {
