@@ -110,7 +110,6 @@ pub fn start(st: &mut State, handle: &LoopHandle<'static, State>, qh: &QueueHand
 
 /// La barre de l'îlot (réservée en haut) et la taille de l'accueil : le fond en a besoin pour pousser ses points.
 pub const BAR: i32 = 40;
-pub const HOME_SIZE: (u32, u32) = (1122, 636);
 
 pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
     if STANDALONE_APP.with(|a| a.borrow().is_some()) {
@@ -142,9 +141,10 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
             Role::Layer {
                 namespace: "dot-home",
                 layer: Layer::Bottom,
-                anchor: Anchor::empty(),
-                size: HOME_SIZE,
-                exclusive: 0,
+                // Tout l'écran, barre comprise : les mêmes coordonnées que le fond, qui pousse ses points.
+                anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                size: (0, 0),
+                exclusive: -1,
                 keyboard: KeyboardInteractivity::None,
                 output: Some(name.clone()),
             },
@@ -159,14 +159,14 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
         });
         crate::svc::wire(&hui);
         crate::svc::home::wire(&hui);
+        crate::svc::home::wire_grid(&hui);
+        let out = name.clone();
+        hui.on_home_live(move |i, x, y, w, h| crate::wallpaper::live(&out, (i >= 0).then_some((i as usize, [x, y, w, h]))));
         if let Some(a) = adapter(home.window()) {
             let w = home.as_weak();
             *a.on_scale.borrow_mut() = Some(Box::new(move |k| if let Some(h) = w.upgrade() { h.global::<Ui>().set_dpr(k) }));
         }
-        if let Some(a) = adapter(home.window()) {
-            a.set_input(Some([0, 0, 0, 0])); // caché au départ : la souris passe au travers
-        }
-        home.show().unwrap();
+        // Pas montré au départ : sa surface (tout l'écran, 16 Mo) n'existe que tant qu'on le voit.
         with(|s| s.screens.push(Screen { name, island, home }));
         crate::svc::refresh_all();
     }
@@ -251,6 +251,7 @@ fn command(args: &[&str]) -> String {
         ["lock", "lock"] => crate::lock::lock(),
         ["home", "timer", m] => crate::svc::home::timer(m.parse().unwrap_or(0)),
         ["home", "show", out, on] => home(out, *on == "true"), // banc d'essai
+        ["home", rest @ ..] if crate::svc::home::command(rest) => {}
         ["overview", "toggle"] => crate::overview::toggle(),
         ["overview", "open"] => crate::overview::show(),
         ["overview", "close"] => crate::overview::hide(-1),
@@ -274,6 +275,9 @@ pub fn home(name: &str, shown: bool) {
     if let Some(h) = h {
         let ui = h.global::<Ui>();
         if ui.get_home_shown() != shown {
+            if shown {
+                let _ = h.show();
+            }
             ui.set_home_shown(shown);
             if let Some(a) = adapter(h.window()) {
                 // Caché, il laisse passer la souris jusqu'au fond ; montré, on peut y écrire une note.
@@ -282,6 +286,15 @@ pub fn home(name: &str, shown: bool) {
             }
             if shown {
                 crate::svc::home::refresh();
+            } else {
+                ui.set_home_edit(false);
+                // Les cartes rentrent dans leurs points (0,35 s), puis la surface est rendue.
+                let weak = h.as_weak();
+                slint::Timer::single_shot(std::time::Duration::from_millis(450), move || {
+                    if let Some(h) = weak.upgrade().filter(|h| !h.global::<Ui>().get_home_shown()) {
+                        let _ = h.hide();
+                    }
+                });
             }
         }
     }

@@ -14,6 +14,7 @@ export struct Node { id: int, label: string, icon: string, current: bool }
 export struct Stream { id: int, name: string, volume: float, muted: bool }
 export struct App { name: string, sub: string, icon: image, gray: image, has-icon: bool }
 export struct Clip { id: string, text: string, image: bool }
+export struct HomeItem { kind: string, x: int, y: int, w: int, h: int, min-w: int, min-h: int, on: bool }
 export struct QrDot { x: int, y: int, eye: bool }
 
 // Tout l'état que le Rust tient à jour, et ce qu'on lui demande.
@@ -121,6 +122,18 @@ export global Ui {
     callback home-shot(string);
     callback home-profile(string);
     callback home-bt-scan(bool);
+    // La grille de l'accueil : toutes les sortes de widgets, posées (on) ou non.
+    in property <[HomeItem]> home-items;
+    in property <[Node]> home-palette; // celles qu'on peut ajouter
+    in property <[App]> home-apps;
+    in-out property <bool> home-edit;
+    callback home-grid(int, int); // colonnes, rangées de cet écran
+    pure callback home-fits(int, int, int, int, int) -> bool; // la carte i tient-elle en x, y, l, h ?
+    callback home-place(int, int, int, int, int);
+    callback home-toggle(int, bool); // ajouter ou retirer
+    callback home-live(int, length, length, length, length); // pendant un geste : le fond suit (-1 : fini)
+    callback home-reset();
+    callback home-launch(int);
 }
 
 // ── Petites pièces ──────────────────────────────────────────────────────────
@@ -1121,30 +1134,6 @@ export component Lock inherits Window {
 
 // ── L'accueil : sur un bureau vide, un tableau de bord de cartes grises ─────
 
-// Une carte : grise, arrondie, elle arrive à son tour (en diagonale) et s'enfonce un peu au clic.
-component Card inherits Rectangle {
-    in property <int> gx; in property <int> gy; in property <int> w: 1; in property <int> h: 1;
-    in property <length> cell; in property <length> gap;
-    in property <string> app;
-    in property <bool> shown;
-    property <float> p: shown ? 1 : 0;
-    animate p { duration: shown ? 560ms : 160ms; delay: shown ? 60ms + (gx + gy * 2) * 45ms : 0; easing: shown ? cubic-bezier(0.34, 1.32, 0.64, 1) : ease-in; }
-    x: gx * (cell + gap) + (1 - min(1, p)) * 0.04 * self.width;
-    y: gy * (cell + gap) + 22px * (1 - p);
-    width: w * cell + (w - 1) * gap;
-    height: h * cell + (h - 1) * gap;
-    opacity: clamp(p, 0, 1);
-    visible: self.opacity > 0.01;
-    border-radius: 28px;
-    background: ta.pressed ? Theme.card-hi : Theme.card;
-    border-width: 1px;
-    border-color: ta.has-hover ? #3a3a3e : Theme.line;
-    animate background, border-color { duration: Theme.fast; }
-    clip: true;
-    ta := TouchArea { mouse-cursor: pointer; clicked => { if (root.app != "") { Ui.home-open(root.app); } } }
-    @children
-}
-
 // Un gros bouton de réglage rapide : rond plein quand il est actif, son nom dessous.
 component QuickToggle {
     in property <string> icon;
@@ -1240,296 +1229,566 @@ component LinkRow inherits Rectangle {
     lta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// ── Les widgets de l'accueil : chacun remplit sa carte, quelle que soit sa taille ──
+
+component ClockW inherits Rectangle {
+    VerticalLayout {
+        padding: 20px; padding-bottom: 16px; spacing: 10px;
+        HorizontalLayout { alignment: start; DotClock { pitch: clamp(floor(min((root.width - 40px) / 34px, (root.height - 78px) / 9px)), 5, 30); } }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 6px;
+            VerticalLayout { alignment: center;
+                Caps { text: Ui.timer-on ? "TIMER · " + Ui.timer-left : Ui.long-date; letter-spacing: 1.5px; color: Ui.timer-on ? Theme.red : Theme.dim; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if !Ui.timer-on: Chip { text: "5"; clicked => { Ui.home-timer(5); } }
+            if !Ui.timer-on: Chip { text: "15"; clicked => { Ui.home-timer(15); } }
+            if !Ui.timer-on: Chip { text: "25"; clicked => { Ui.home-timer(25); } }
+            if Ui.timer-on: Chip { text: "STOP"; on: true; clicked => { Ui.home-timer(0); } }
+        }
+    }
+    // La part du minuteur qui reste, en bas de la carte.
+    if Ui.timer-on: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * (1 - Ui.timer-p); background: Theme.red; }
+}
+
+component BatteryW inherits Rectangle {
+    VerticalLayout {
+        padding: 16px; padding-top: 18px; spacing: 8px;
+        Caps { text: !Ui.laptop ? "POWER" : Ui.on-battery ? "BATTERY" : "CHARGING"; }
+        Rectangle { vertical-stretch: 1; }
+        DotText { text: Ui.laptop ? round(Ui.battery * 100) + "%" : "AC"; font-size: 34px;
+            color: Ui.laptop && Ui.on-battery && Ui.battery < 0.2 ? Theme.red : Theme.fg; }
+        HorizontalLayout {
+            spacing: 6px; alignment: start;
+            RoundButton { width: 34px; height: 34px; icon: "energy_savings_leaf"; on: Ui.profile == "power-saver"; clicked => { Ui.home-profile("power-saver"); } }
+            RoundButton { width: 34px; height: 34px; icon: "balance"; on: Ui.profile == "balanced"; clicked => { Ui.home-profile("balanced"); } }
+            RoundButton { width: 34px; height: 34px; icon: "bolt"; on: Ui.profile == "performance"; clicked => { Ui.home-profile("performance"); } }
+        }
+    }
+}
+
+component SystemW inherits Rectangle {
+    VerticalLayout {
+        padding: 18px; spacing: 8px;
+        Caps { text: "SYSTEM"; }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout { Caps { text: "CPU"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.cpu * 100) + "%"; color: Ui.cpu > 0.9 ? Theme.red : Theme.fg; } }
+        DotBar { value: Ui.cpu; size: 5px; gap: 3px; on: Ui.cpu > 0.9 ? Theme.red : Theme.fg; }
+        Rectangle { height: 4px; }
+        HorizontalLayout { Caps { text: "RAM"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.mem * 100) + "%"; color: Ui.mem > 0.9 ? Theme.red : Theme.fg; } }
+        DotBar { value: Ui.mem; size: 5px; gap: 3px; on: Ui.mem > 0.9 ? Theme.red : Theme.fg; }
+    }
+}
+
+// Wi-Fi : les réseaux, d'un clic.
+component WifiW inherits Rectangle {
+    property <string> asking; // le réseau dont on tape le mot de passe
+    VerticalLayout {
+        padding: 12px; padding-top: 14px; spacing: 4px;
+        HorizontalLayout {
+            padding-left: 8px; spacing: 8px;
+            VerticalLayout { alignment: center; horizontal-stretch: 1; Caps { text: "WI-FI"; color: Theme.fg; } }
+            Chip { text: Ui.wifi-on ? "ON" : "OFF"; on: Ui.wifi-on; clicked => { Ui.toggle-wifi(); } }
+        }
+        Rectangle { height: 2px; }
+        if !Ui.wifi-on: VerticalLayout { alignment: center; vertical-stretch: 1;
+            Icon { name: "wifi_off"; size: 34px; color: Theme.faint; }
+        }
+        if Ui.wifi-on: Flickable {
+            vertical-stretch: 1;
+            viewport-height: nets.preferred-height;
+            nets := VerticalLayout {
+                width: parent.width;
+                spacing: 1px;
+                for n in Ui.networks: VerticalLayout {
+                    spacing: 2px;
+                    LinkRow {
+                        icon: n.strength > 0.66 ? "wifi" : n.strength > 0.33 ? "wifi_2_bar" : "wifi_1_bar";
+                        label: n.name;
+                        sub: n.connected ? "CONNECTED" : n.busy ? "CONNECTING…" : n.known ? "SAVED" : "";
+                        trailing: n.secure && !n.known ? "lock" : "";
+                        on: n.connected;
+                        clicked => {
+                            if (n.connected || n.known || !n.secure) { Ui.wifi-click(n.name); }
+                            else { root.asking = root.asking == n.name ? "" : n.name; }
+                        }
+                    }
+                    if root.asking == n.name: Rectangle {
+                        height: 36px; border-radius: 18px; background: #232326;
+                        psk := TextInput {
+                            x: 14px; width: parent.width - 28px; vertical-alignment: center;
+                            input-type: password;
+                            font-family: Theme.mono; font-size: 13px; color: Theme.fg;
+                            init => { self.focus(); }
+                            accepted => { Ui.wifi-psk(n.name, self.text); self.text = ""; root.asking = ""; }
+                            Caps { visible: psk.text == ""; text: "PASSWORD · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component CaptureW inherits Rectangle {
+    VerticalLayout {
+        padding: 10px; padding-top: 14px; spacing: 6px;
+        HorizontalLayout { padding-left: 6px; Caps { text: Ui.recording ? "RECORDING" : "CAPTURE"; color: Ui.recording ? Theme.red : Theme.dim; } }
+        HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+            ActionTile { icon: "crop"; clicked => { Ui.home-shot("region"); } }
+            ActionTile { icon: "fullscreen"; clicked => { Ui.home-shot("screen"); } }
+        }
+        HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+            ActionTile { icon: "select_window"; clicked => { Ui.home-shot("window"); } }
+            ActionTile { icon: Ui.recording ? "stop" : "videocam"; tint: Theme.red; on: Ui.recording; clicked => { Ui.home-shot("record"); } }
+        }
+    }
+}
+
+// Réglages rapides : de vrais boutons.
+component QuickW inherits Rectangle {
+    VerticalLayout {
+        padding: 14px; padding-top: 16px; spacing: 6px;
+        HorizontalLayout { padding-left: 6px; Caps { text: "QUICK"; } }
+        HorizontalLayout {
+            vertical-stretch: 1; spacing: 2px;
+            QuickToggle { icon: Ui.wifi-on ? "wifi" : "wifi_off"; label: "WI-FI"; on: Ui.wifi-on; toggled => { Ui.toggle-wifi(); } }
+            QuickToggle { icon: Ui.bt-on ? "bluetooth" : "bluetooth_disabled"; label: "BLUETOOTH"; on: Ui.bt-on; toggled => { Ui.toggle-bt(); } }
+            QuickToggle { icon: Ui.dnd ? "do_not_disturb_on" : "notifications"; label: "SILENT"; on: Ui.dnd; toggled => { Ui.toggle-dnd(); } }
+            QuickToggle { icon: "nightlight"; label: "NIGHT"; on: Ui.night; toggled => { Ui.toggle-night(); } }
+            QuickToggle { icon: Ui.mic-muted ? "mic_off" : "mic"; label: "MIC"; on: !Ui.mic-muted; toggled => { Ui.toggle-mic(); } }
+        }
+    }
+}
+
+// Musique : à plat dans une carte basse, la pochette en grand dans une carte haute.
+component MusicInfo inherits VerticalLayout {
+    spacing: 3px;
+    Caps { text: Ui.has-player ? (Ui.playing ? "PLAYING" : "PAUSED") : "MUSIC"; color: Ui.playing ? Theme.red : Theme.dim; }
+    Text { text: Ui.has-player ? Ui.track : "Nothing playing"; overflow: elide; font-family: Theme.sans; font-size: 15px; font-weight: 600; color: Theme.fg; }
+    Caps { text: Ui.artist; overflow: elide; }
+    Rectangle { vertical-stretch: 1; }
+    HorizontalLayout {
+        spacing: 6px; alignment: start;
+        IconButton { icon: "skip_previous"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("previous"); } }
+        IconButton { icon: Ui.playing ? "pause" : "play_arrow"; size: 42px; active: Ui.has-player; clicked => { Ui.media("toggle"); } }
+        IconButton { icon: "skip_next"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("next"); } }
+    }
+}
+component MusicArt inherits Rectangle {
+    border-radius: 20px; background: Theme.card-hi; clip: true;
+    if Ui.has-art: Image { width: 100%; height: 100%; source: Ui.art; image-fit: cover; }
+    if !Ui.has-art: Icon { name: "music_note"; size: 40px; color: Theme.faint; }
+}
+component MusicW inherits Rectangle {
+    property <bool> tall: self.height > 250px;
+    if !root.tall: HorizontalLayout {
+        padding: 16px; spacing: 16px;
+        MusicArt { width: self.height; }
+        MusicInfo { horizontal-stretch: 1; }
+    }
+    if root.tall: VerticalLayout {
+        padding: 16px; spacing: 14px;
+        HorizontalLayout { alignment: center; vertical-stretch: 1;
+            MusicArt { width: min(root.width - 32px, root.height - 32px - 14px - 104px); height: self.width; }
+        }
+        MusicInfo { height: 104px; }
+    }
+}
+
+// Session : verrouiller, veille ; redémarrer et éteindre demandent un second clic.
+component SessionW inherits Rectangle {
+    property <string> confirm; // « restart » ou « shutdown » : le second clic le fait
+    Timer { interval: 3s; running: root.confirm != ""; triggered => { root.confirm = ""; } }
+    VerticalLayout {
+        padding: 10px; padding-top: 14px; spacing: 6px;
+        HorizontalLayout { padding-left: 6px; Caps { text: root.confirm != "" ? "CLICK AGAIN" : "SESSION"; color: root.confirm != "" ? Theme.red : Theme.dim; } }
+        HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+            ActionTile { icon: "lock"; clicked => { Ui.power("lock"); } }
+            ActionTile { icon: "bedtime"; clicked => { Ui.power("sleep"); } }
+        }
+        HorizontalLayout { spacing: 6px; vertical-stretch: 1;
+            ActionTile {
+                icon: "restart_alt"; tint: Theme.red; on: root.confirm == "restart";
+                clicked => { if (root.confirm == "restart") { Ui.power("restart"); } else { root.confirm = "restart"; } }
+            }
+            ActionTile {
+                icon: "power_settings_new"; tint: Theme.red; on: root.confirm == "shutdown";
+                clicked => { if (root.confirm == "shutdown") { Ui.power("shutdown"); } else { root.confirm = "shutdown"; } }
+            }
+        }
+    }
+}
+
+// Agenda : on change de jour avec les flèches ; autant d'événements que la carte en loge.
+component AgendaW inherits Rectangle {
+    property <int> room: max(1, floor((self.height - 62px) / 28px));
+    VerticalLayout {
+        padding: 16px; padding-left: 20px; spacing: 6px;
+        HorizontalLayout {
+            spacing: 2px;
+            VerticalLayout { alignment: center; Caps { text: "AGENDA · " + Ui.home-day-label; color: Theme.fg; } }
+            Rectangle { horizontal-stretch: 1; }
+            IconButton { icon: "chevron_left"; size: 30px; tint: Theme.dim; clicked => { Ui.home-day-shift(-1); } }
+            IconButton { icon: "chevron_right"; size: 30px; tint: Theme.dim; clicked => { Ui.home-day-shift(1); } }
+        }
+        if Ui.home-events.length == 0: VerticalLayout {
+            alignment: center; vertical-stretch: 1;
+            DotText { text: "FREE"; font-size: 34px; color: Theme.dim; }
+        }
+        for e[i] in Ui.home-events: HorizontalLayout {
+            property <bool> in: i < root.room - (Ui.home-events.length > root.room ? 1 : 0);
+            spacing: 10px;
+            visible: self.in;
+            height: self.in ? 28px : 0;
+            if e.has-color: VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: e.color; } }
+            Caps { width: 92px; text: e.when; color: e.current ? Theme.red : Theme.dim; }
+            Text { text: e.title; overflow: elide; vertical-alignment: center; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
+        }
+        if Ui.home-events.length > root.room: Caps { text: "+" + (Ui.home-events.length - root.room + 1) + " MORE"; color: Theme.faint; }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// Notes : on écrit directement, les dernières s'ouvrent d'un clic.
+component NotesW inherits Rectangle {
+    property <int> room: max(0, floor((self.height - 90px) / 36px));
+    VerticalLayout {
+        padding: 14px; spacing: 2px;
+        Rectangle {
+            height: 40px; border-radius: 20px; background: #232326;
+            border-width: 1px; border-color: input.has-focus ? Theme.dim : transparent;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 8px; spacing: 8px;
+                Icon { name: "edit_note"; size: 18px; color: Theme.dim; width: 20px; }
+                input := TextInput {
+                    vertical-alignment: center; horizontal-stretch: 1;
+                    font-family: Theme.sans; font-size: 13px; color: Theme.fg;
+                    accepted => { if (self.text != "") { Ui.home-note-add(self.text); self.text = ""; } }
+                    Caps { visible: input.text == ""; text: "WRITE A NOTE · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
+                }
+            }
+        }
+        Rectangle { height: 6px; }
+        if root.room > 0: HorizontalLayout { padding-left: 10px; Caps { text: "RECENT"; color: Theme.faint; } }
+        for t[i] in Ui.recent-notes: Rectangle {
+            visible: i < root.room;
+            height: i < root.room ? 34px : 0;
+            border-radius: 14px;
+            background: nta.has-hover ? #232326 : transparent;
+            HorizontalLayout {
+                padding-left: 10px; spacing: 10px;
+                Icon { name: "description"; size: 16px; color: Theme.dim; width: 16px; }
+                Text { text: t; overflow: elide; vertical-alignment: center; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
+            }
+            nta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-note-open(t); } }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// Bluetooth : les appareils, d'un clic ; SCAN en cherche de nouveaux.
+component BluetoothW inherits Rectangle {
+    property <bool> bt-scan;
+    VerticalLayout {
+        padding: 12px; padding-top: 14px; spacing: 4px;
+        HorizontalLayout {
+            padding-left: 8px; spacing: 6px;
+            VerticalLayout { alignment: center; horizontal-stretch: 1; Caps { text: "BLUETOOTH"; color: Theme.fg; } }
+            if Ui.bt-on: Chip { text: root.bt-scan ? "SCANNING" : "SCAN"; on: root.bt-scan; clicked => { root.bt-scan = !root.bt-scan; Ui.home-bt-scan(root.bt-scan); } }
+            Chip { text: Ui.bt-on ? "ON" : "OFF"; on: Ui.bt-on; clicked => { Ui.toggle-bt(); } }
+        }
+        Rectangle { height: 2px; }
+        if !Ui.bt-on || !Ui.bt-present: VerticalLayout { alignment: center; vertical-stretch: 1;
+            Icon { name: "bluetooth_disabled"; size: 34px; color: Theme.faint; }
+        }
+        if Ui.bt-on && Ui.bt-present: Flickable {
+            vertical-stretch: 1;
+            viewport-height: devs.preferred-height;
+            devs := VerticalLayout {
+                width: parent.width;
+                spacing: 1px;
+                for d[i] in Ui.devices: LinkRow { icon: d.icon; label: d.name; sub: d.sub; on: d.connected; clicked => { Ui.bt-click(i); } }
+                if Ui.devices.length == 0: Caps { text: "NO DEVICES · SCAN"; color: Theme.faint; x: 8px; }
+            }
+        }
+    }
+}
+
+// Son et luminosité : deux grands curseurs debout.
+component SoundW inherits Rectangle {
+    HorizontalLayout {
+        padding: 14px; spacing: 10px;
+        VSlider { icon: "light_mode"; value: Ui.brightness; moved(v) => { Ui.set-brightness(v); } }
+        VSlider { icon: Ui.muted ? "volume_off" : "volume_up"; value: Ui.muted ? 0 : Ui.volume;
+            moved(v) => { Ui.set-volume(v); } icon-clicked => { Ui.toggle-mute(); } }
+    }
+}
+
+// Les applis, les plus lancées d'abord : icônes grises, en couleur sous la souris.
+component AppsW inherits Rectangle {
+    property <length> tile: 62px;
+    property <int> n: max(1, floor((self.width - 20px) / tile));
+    property <int> hot: -1;
+    VerticalLayout {
+        padding: 10px; padding-top: 14px; spacing: 6px;
+        HorizontalLayout { padding-left: 8px; padding-right: 8px;
+            Caps { text: root.hot >= 0 && root.hot < Ui.home-apps.length ? Ui.home-apps[root.hot].name : "APPS"; color: root.hot >= 0 ? Theme.fg : Theme.dim; overflow: elide; }
+        }
+        flick := Flickable {
+            vertical-stretch: 1;
+            viewport-height: ceil(Ui.home-apps.length / root.n) * root.tile;
+            for a[i] in Ui.home-apps: Rectangle {
+                x: Math.mod(i, root.n) * (flick.width / root.n);
+                y: floor(i / root.n) * root.tile;
+                width: flick.width / root.n;
+                height: root.tile;
+                Rectangle {
+                    width: 54px; height: 54px; border-radius: 16px;
+                    background: ata.pressed ? #34343a : ata.has-hover ? #2c2c30 : transparent;
+                    animate background { duration: Theme.fast; }
+                    if a.has-icon: Image { width: 36px; height: 36px; source: ata.has-hover ? a.icon : a.gray; }
+                    if !a.has-icon: Icon { name: "apps"; size: 24px; color: Theme.dim; }
+                }
+                ata := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Ui.home-launch(i); }
+                    changed has-hover => { if (self.has-hover) { root.hot = i; } else if (root.hot == i) { root.hot = -1; } }
+                }
+            }
+        }
+    }
+}
+
+// L'accueil : une grille sur tout l'écran. Chaque carte naît d'un point du fond, qui grossit et
+// pousse ses voisins (wallpaper.rs refait le même calcul : mêmes durées, mêmes formules).
+// En mode édition, on déplace, redimensionne, retire et ajoute les cartes.
 export component Home inherits Window {
     background: transparent;
     property <length> cell: 150px;
     property <length> gap: 12px;
+    property <length> bar: 40px;
+    property <int> cols: max(1, floor((self.width - 48px + gap) / (cell + gap)));
+    property <int> rows: max(1, floor((self.height - bar - 96px + gap) / (cell + gap)));
+    property <length> left: (self.width - cols * (cell + gap) + gap) / 2;
+    property <length> top: bar + (self.height - bar - rows * (cell + gap) + gap) / 2;
+    // Les points du fond : même pas, même origine que wallpaper.rs.
+    property <length> wstep: 24px;
+    property <length> wox: floor(Math.mod(self.width / 1px, 24) / 2) * 1px;
+    property <length> woy: floor(Math.mod(self.height / 1px, 24) / 2) * 1px;
     property <bool> on: Ui.home-shown;
-    property <string> confirm; // « restart » ou « shutdown » : le second clic le fait
-    property <string> asking;  // le réseau dont on tape le mot de passe
-    property <bool> bt-scan;
+    property <bool> edit: Ui.home-edit && on;
+    property <float> t: on ? 1 : 0;
+    animate t { duration: on ? 900ms : 350ms; easing: linear; }
+    init => { Ui.home-grid(cols, rows); }
+    changed cols => { Ui.home-grid(cols, rows); }
+    changed rows => { Ui.home-grid(cols, rows); }
 
-    // Horloge et minuteur
-    Card {
-        gx: 0; gy: 0; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 20px; padding-bottom: 16px; spacing: 10px;
-            HorizontalLayout { alignment: start; DotClock { pitch: 8; } }
-            Rectangle { vertical-stretch: 1; }
-            HorizontalLayout {
-                spacing: 6px;
-                VerticalLayout { alignment: center;
-                    Caps { text: Ui.timer-on ? "TIMER · " + Ui.timer-left : Ui.long-date; letter-spacing: 1.5px; color: Ui.timer-on ? Theme.red : Theme.dim; }
+    // Clic droit sur le fond : le mode édition.
+    TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Ui.home-edit = !Ui.home-edit; }
+        }
+    }
+
+    for it[i] in Ui.home-items: Rectangle {
+        z: card.moving || card.sizing ? 5 : 0;
+        // Où la carte se posera : blanc si la place est libre, rouge sinon.
+        if card.moving || card.sizing: Rectangle {
+            x: root.left + card.tx * (root.cell + root.gap);
+            y: root.top + card.ty * (root.cell + root.gap);
+            width: card.tw * root.cell + (card.tw - 1) * root.gap;
+            height: card.th * root.cell + (card.th - 1) * root.gap;
+            border-radius: 28px;
+            border-width: 1.5px;
+            border-color: card.fits ? Theme.fg : Theme.red;
+            background: card.fits ? #ffffff10 : #d7192118;
+        }
+        card := Rectangle {
+            property <bool> moving;
+            property <bool> sizing;
+            property <length> sx; property <length> sy; // la souris au départ du geste
+            property <length> ox; property <length> oy; // la carte au départ du geste
+            property <length> drag-x; property <length> drag-y;
+            property <length> drag-w; property <length> drag-h;
+            property <length> slot-x: root.left + it.x * (root.cell + root.gap);
+            property <length> slot-y: root.top + it.y * (root.cell + root.gap);
+            property <length> slot-w: it.w * root.cell + (it.w - 1) * root.gap;
+            property <length> slot-h: it.h * root.cell + (it.h - 1) * root.gap;
+            property <length> cx: moving ? drag-x : slot-x;
+            property <length> cy: moving ? drag-y : slot-y;
+            property <length> cw: sizing ? drag-w : slot-w;
+            property <length> ch: sizing ? drag-h : slot-h;
+            animate cx, cy, cw, ch { duration: moving || sizing ? 0ms : 240ms; easing: ease-out; }
+            // La case visée pendant le geste.
+            property <int> tw: sizing ? clamp(round((cw + root.gap) / (root.cell + root.gap)), it.min-w, max(it.min-w, root.cols - it.x)) : it.w;
+            property <int> th: sizing ? clamp(round((ch + root.gap) / (root.cell + root.gap)), it.min-h, max(it.min-h, root.rows - it.y)) : it.h;
+            property <int> tx: moving ? clamp(round((cx - root.left) / (root.cell + root.gap)), 0, max(0, root.cols - it.w)) : it.x;
+            property <int> ty: moving ? clamp(round((cy - root.top) / (root.cell + root.gap)), 0, max(0, root.rows - it.h)) : it.y;
+            property <bool> fits: Ui.home-fits(i, tx, ty, tw, th);
+            // La naissance : d'un point du fond à la carte, les plus proches du centre d'abord.
+            property <bool> inside: it.x + it.w <= root.cols && it.y + it.h <= root.rows;
+            property <float> pop: it.on && inside ? 1 : 0;
+            animate pop { duration: 300ms; easing: linear; }
+            property <float> dn: clamp(sqrt(pow((slot-x + slot-w / 2 - root.width / 2) / 1px, 2) + pow((slot-y + slot-h / 2 - root.height / 2) / 1px, 2))
+                / sqrt(pow(root.width / 2px, 2) + pow(root.height / 2px, 2)), 0, 1);
+            property <float> p: clamp((root.t - 0.38 * dn) / 0.62, 0, 1) * pop;
+            property <float> e: 1 + 1.8 * pow(p - 1, 3) + 0.8 * pow(p - 1, 2);
+            property <length> d0: 5.6px;
+            property <length> dot-x: root.wox + round((cx + cw / 2 - root.wox) / root.wstep) * root.wstep - d0 / 2;
+            property <length> dot-y: root.woy + round((cy + ch / 2 - root.woy) / root.wstep) * root.wstep - d0 / 2;
+            x: dot-x + (cx - dot-x) * e;
+            y: dot-y + (cy - dot-y) * e;
+            width: d0 + (cw - d0) * e;
+            height: d0 + (ch - d0) * e;
+            visible: p > 0.001;
+            border-radius: min(28px, min(self.width, self.height) / 2);
+            // Le point s'allume, grossit, puis s'éteint en carte.
+            background: Theme.card.mix(#d8d8d8.mix(#424246, clamp(p / 0.08, 0, 1)), clamp((p - 0.08) / 0.4, 0, 1));
+            border-width: 1px;
+            border-color: (root.edit ? #4a4a50 : hover.has-hover ? #3a3a3e : Theme.line).with-alpha(clamp((p - 0.5) / 0.4, 0, 1));
+            clip: true;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: card.cw;
+                height: card.ch;
+                opacity: clamp((card.p - 0.5) / 0.4, 0, 1) * (root.edit ? 0.55 : 1);
+                animate opacity { duration: 120ms; }
+                hover := TouchArea {
+                    mouse-cursor: it.kind == "system" || it.kind == "agenda" ? pointer : default;
+                    clicked => {
+                        if (it.kind == "system") { Ui.home-open("monitor"); }
+                        if (it.kind == "agenda") { Ui.home-open("agenda"); }
+                    }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                if !Ui.timer-on: Chip { text: "5"; clicked => { Ui.home-timer(5); } }
-                if !Ui.timer-on: Chip { text: "15"; clicked => { Ui.home-timer(15); } }
-                if !Ui.timer-on: Chip { text: "25"; clicked => { Ui.home-timer(25); } }
-                if Ui.timer-on: Chip { text: "STOP"; on: true; clicked => { Ui.home-timer(0); } }
+                if it.kind == "clock": ClockW { }
+                if it.kind == "battery": BatteryW { }
+                if it.kind == "system": SystemW { }
+                if it.kind == "wifi": WifiW { }
+                if it.kind == "capture": CaptureW { }
+                if it.kind == "quick": QuickW { }
+                if it.kind == "music": MusicW { }
+                if it.kind == "session": SessionW { }
+                if it.kind == "agenda": AgendaW { }
+                if it.kind == "notes": NotesW { }
+                if it.kind == "bluetooth": BluetoothW { }
+                if it.kind == "sound": SoundW { }
+                if it.kind == "apps": AppsW { }
             }
-        }
-        // La part du minuteur qui reste, en bas de la carte.
-        if Ui.timer-on: Rectangle { x: 0; y: parent.height - 3px; height: 3px; width: parent.width * (1 - Ui.timer-p); background: Theme.red; }
-    }
-    // Batterie et profil d'énergie
-    Card {
-        gx: 2; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 16px; padding-top: 18px; spacing: 8px;
-            Caps { text: !Ui.laptop ? "POWER" : Ui.on-battery ? "BATTERY" : "CHARGING"; }
-            Rectangle { vertical-stretch: 1; }
-            DotText { text: Ui.laptop ? round(Ui.battery * 100) + "%" : "AC"; font-size: 34px;
-                color: Ui.laptop && Ui.on-battery && Ui.battery < 0.2 ? Theme.red : Theme.fg; }
-            HorizontalLayout {
-                spacing: 6px; alignment: start;
-                RoundButton { width: 34px; height: 34px; icon: "energy_savings_leaf"; on: Ui.profile == "power-saver"; clicked => { Ui.home-profile("power-saver"); } }
-                RoundButton { width: 34px; height: 34px; icon: "balance"; on: Ui.profile == "balanced"; clicked => { Ui.home-profile("balanced"); } }
-                RoundButton { width: 34px; height: 34px; icon: "bolt"; on: Ui.profile == "performance"; clicked => { Ui.home-profile("performance"); } }
-            }
-        }
-    }
-    // Système
-    Card {
-        gx: 3; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "monitor";
-        VerticalLayout {
-            padding: 18px; spacing: 8px;
-            Caps { text: "SYSTEM"; }
-            Rectangle { vertical-stretch: 1; }
-            HorizontalLayout { Caps { text: "CPU"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.cpu * 100) + "%"; color: Ui.cpu > 0.9 ? Theme.red : Theme.fg; } }
-            DotBar { value: Ui.cpu; size: 5px; gap: 3px; on: Ui.cpu > 0.9 ? Theme.red : Theme.fg; }
-            Rectangle { height: 4px; }
-            HorizontalLayout { Caps { text: "RAM"; color: Theme.fg; } Rectangle { horizontal-stretch: 1; } Caps { text: round(Ui.mem * 100) + "%"; color: Ui.mem > 0.9 ? Theme.red : Theme.fg; } }
-            DotBar { value: Ui.mem; size: 5px; gap: 3px; on: Ui.mem > 0.9 ? Theme.red : Theme.fg; }
-        }
-    }
-    // Wi-Fi : les réseaux, d'un clic.
-    Card {
-        gx: 4; gy: 0; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 12px; padding-top: 14px; spacing: 4px;
-            HorizontalLayout {
-                padding-left: 8px; spacing: 8px;
-                VerticalLayout { alignment: center; horizontal-stretch: 1; Caps { text: "WI-FI"; color: Theme.fg; } }
-                Chip { text: Ui.wifi-on ? "ON" : "OFF"; on: Ui.wifi-on; clicked => { Ui.toggle-wifi(); } }
-            }
-            Rectangle { height: 2px; }
-            if !Ui.wifi-on: VerticalLayout { alignment: center; vertical-stretch: 1;
-                Icon { name: "wifi_off"; size: 34px; color: Theme.faint; }
-            }
-            if Ui.wifi-on: Flickable {
-                vertical-stretch: 1;
-                viewport-height: nets.preferred-height;
-                nets := VerticalLayout {
-                    width: parent.width;
-                    spacing: 1px;
-                    for n in Ui.networks: VerticalLayout {
-                        spacing: 2px;
-                        LinkRow {
-                            icon: n.strength > 0.66 ? "wifi" : n.strength > 0.33 ? "wifi_2_bar" : "wifi_1_bar";
-                            label: n.name;
-                            sub: n.connected ? "CONNECTED" : n.busy ? "CONNECTING…" : n.known ? "SAVED" : "";
-                            trailing: n.secure && !n.known ? "lock" : "";
-                            on: n.connected;
-                            clicked => {
-                                if (n.connected || n.known || !n.secure) { Ui.wifi-click(n.name); }
-                                else { root.asking = root.asking == n.name ? "" : n.name; }
-                            }
-                        }
-                        if root.asking == n.name: Rectangle {
-                            height: 36px; border-radius: 18px; background: #232326;
-                            psk := TextInput {
-                                x: 14px; width: parent.width - 28px; vertical-alignment: center;
-                                input-type: password;
-                                font-family: Theme.mono; font-size: 13px; color: Theme.fg;
-                                init => { self.focus(); }
-                                accepted => { Ui.wifi-psk(n.name, self.text); self.text = ""; root.asking = ""; }
-                                Caps { visible: psk.text == ""; text: "PASSWORD · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
-                            }
-                        }
+
+            // Édition : toute la carte se tire ; le coin la redimensionne ; la croix la retire.
+            if root.edit: TouchArea {
+                mouse-cursor: move;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        card.sx = self.absolute-position.x + self.mouse-x;
+                        card.sy = self.absolute-position.y + self.mouse-y;
+                        card.ox = card.cx; card.oy = card.cy;
+                        card.drag-x = card.cx; card.drag-y = card.cy;
+                        card.moving = true;
+                    }
+                    if (ev.kind == PointerEventKind.up && card.moving) {
+                        if (card.fits) { Ui.home-place(i, card.tx, card.ty, it.w, it.h); }
+                        card.moving = false;
+                        Ui.home-live(-1, 0, 0, 0, 0);
+                    }
+                }
+                moved => {
+                    if (card.moving) {
+                        card.drag-x = card.ox + self.absolute-position.x + self.mouse-x - card.sx;
+                        card.drag-y = card.oy + self.absolute-position.y + self.mouse-y - card.sy;
+                        Ui.home-live(i, card.drag-x, card.drag-y, card.cw, card.ch);
                     }
                 }
             }
-        }
-    }
-    // Capture
-    Card {
-        gx: 6; gy: 0; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 10px; padding-top: 14px; spacing: 6px;
-            HorizontalLayout { padding-left: 6px; Caps { text: Ui.recording ? "RECORDING" : "CAPTURE"; color: Ui.recording ? Theme.red : Theme.dim; } }
-            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile { icon: "crop"; clicked => { Ui.home-shot("region"); } }
-                ActionTile { icon: "fullscreen"; clicked => { Ui.home-shot("screen"); } }
-            }
-            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile { icon: "select_window"; clicked => { Ui.home-shot("window"); } }
-                ActionTile { icon: Ui.recording ? "stop" : "videocam"; tint: Theme.red; on: Ui.recording; clicked => { Ui.home-shot("record"); } }
-            }
-        }
-    }
-    // Réglages rapides : de vrais boutons.
-    Card {
-        gx: 0; gy: 1; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 14px; padding-top: 16px; spacing: 6px;
-            HorizontalLayout { padding-left: 6px; Caps { text: "QUICK"; } }
-            HorizontalLayout {
-                vertical-stretch: 1; spacing: 2px;
-                QuickToggle { icon: Ui.wifi-on ? "wifi" : "wifi_off"; label: "WI-FI"; on: Ui.wifi-on; toggled => { Ui.toggle-wifi(); } }
-                QuickToggle { icon: Ui.bt-on ? "bluetooth" : "bluetooth_disabled"; label: "BLUETOOTH"; on: Ui.bt-on; toggled => { Ui.toggle-bt(); } }
-                QuickToggle { icon: Ui.dnd ? "do_not_disturb_on" : "notifications"; label: "SILENT"; on: Ui.dnd; toggled => { Ui.toggle-dnd(); } }
-                QuickToggle { icon: "nightlight"; label: "NIGHT"; on: Ui.night; toggled => { Ui.toggle-night(); } }
-                QuickToggle { icon: Ui.mic-muted ? "mic_off" : "mic"; label: "MIC"; on: !Ui.mic-muted; toggled => { Ui.toggle-mic(); } }
-            }
-        }
-    }
-    // Musique : les commandes en grand.
-    Card {
-        gx: 2; gy: 1; w: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        HorizontalLayout {
-            padding: 16px; spacing: 16px;
-            Rectangle {
-                width: 118px; height: 118px; border-radius: 20px; background: Theme.card-hi; clip: true;
-                if Ui.has-art: Image { width: 100%; height: 100%; source: Ui.art; image-fit: cover; }
-                if !Ui.has-art: Icon { name: "music_note"; size: 40px; color: Theme.faint; }
-            }
-            VerticalLayout {
-                spacing: 3px; horizontal-stretch: 1;
-                Caps { text: Ui.has-player ? (Ui.playing ? "PLAYING" : "PAUSED") : "MUSIC"; color: Ui.playing ? Theme.red : Theme.dim; }
-                Text { text: Ui.has-player ? Ui.track : "Nothing playing"; overflow: elide; font-family: Theme.sans; font-size: 15px; font-weight: 600; color: Theme.fg; }
-                Caps { text: Ui.artist; overflow: elide; }
-                Rectangle { vertical-stretch: 1; }
-                HorizontalLayout {
-                    spacing: 6px; alignment: start;
-                    IconButton { icon: "skip_previous"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("previous"); } }
-                    IconButton { icon: Ui.playing ? "pause" : "play_arrow"; size: 42px; active: Ui.has-player; clicked => { Ui.media("toggle"); } }
-                    IconButton { icon: "skip_next"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("next"); } }
-                }
-            }
-        }
-    }
-    // Session : verrouiller, veille ; redémarrer et éteindre demandent un second clic.
-    Card {
-        gx: 6; gy: 1; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        Timer { interval: 3s; running: root.confirm != ""; triggered => { root.confirm = ""; } }
-        VerticalLayout {
-            padding: 10px; padding-top: 14px; spacing: 6px;
-            HorizontalLayout { padding-left: 6px; Caps { text: root.confirm != "" ? "CLICK AGAIN" : "SESSION"; color: root.confirm != "" ? Theme.red : Theme.dim; } }
-            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile { icon: "lock"; clicked => { Ui.power("lock"); } }
-                ActionTile { icon: "bedtime"; clicked => { Ui.power("sleep"); } }
-            }
-            HorizontalLayout { spacing: 6px; vertical-stretch: 1;
-                ActionTile {
-                    icon: "restart_alt"; tint: Theme.red; on: root.confirm == "restart";
-                    clicked => { if (root.confirm == "restart") { Ui.power("restart"); } else { root.confirm = "restart"; } }
-                }
-                ActionTile {
-                    icon: "power_settings_new"; tint: Theme.red; on: root.confirm == "shutdown";
-                    clicked => { if (root.confirm == "shutdown") { Ui.power("shutdown"); } else { root.confirm = "shutdown"; } }
-                }
-            }
-        }
-    }
-    // Agenda : on change de jour avec les flèches.
-    Card {
-        gx: 0; gy: 2; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "agenda";
-        VerticalLayout {
-            padding: 16px; padding-left: 20px; spacing: 6px;
-            HorizontalLayout {
-                spacing: 2px;
-                VerticalLayout { alignment: center; Caps { text: "AGENDA · " + Ui.home-day-label; color: Theme.fg; } }
-                Rectangle { horizontal-stretch: 1; }
-                IconButton { icon: "chevron_left"; size: 30px; tint: Theme.dim; clicked => { Ui.home-day-shift(-1); } }
-                IconButton { icon: "chevron_right"; size: 30px; tint: Theme.dim; clicked => { Ui.home-day-shift(1); } }
-            }
-            if Ui.home-events.length == 0: VerticalLayout {
-                alignment: center; vertical-stretch: 1;
-                DotText { text: "FREE"; font-size: 34px; color: Theme.dim; }
-            }
-            for e[i] in Ui.home-events: HorizontalLayout {
-                spacing: 10px;
-                visible: i < 8;
-                height: i < 8 ? 28px : 0;
-                if e.has-color: VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: e.color; } }
-                Caps { width: 92px; text: e.when; color: e.current ? Theme.red : Theme.dim; }
-                Text { text: e.title; overflow: elide; vertical-alignment: center; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
-            }
-            if Ui.home-events.length > 8: Caps { text: "+" + (Ui.home-events.length - 8) + " MORE"; color: Theme.faint; }
-            Rectangle { vertical-stretch: 1; }
-        }
-    }
-    // Notes : on écrit directement, les dernières s'ouvrent d'un clic.
-    Card {
-        gx: 2; gy: 2; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 14px; spacing: 2px;
-            Rectangle {
-                height: 40px; border-radius: 20px; background: #232326;
-                border-width: 1px; border-color: input.has-focus ? Theme.dim : transparent;
-                HorizontalLayout {
-                    padding-left: 14px; padding-right: 8px; spacing: 8px;
-                    Icon { name: "edit_note"; size: 18px; color: Theme.dim; width: 20px; }
-                    input := TextInput {
-                        vertical-alignment: center; horizontal-stretch: 1;
-                        font-family: Theme.sans; font-size: 13px; color: Theme.fg;
-                        accepted => { if (self.text != "") { Ui.home-note-add(self.text); self.text = ""; } }
-                        Caps { visible: input.text == ""; text: "WRITE A NOTE · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
+            if root.edit: TouchArea {
+                x: parent.width - 36px; y: parent.height - 36px; width: 36px; height: 36px;
+                mouse-cursor: nwse-resize;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        card.sx = self.absolute-position.x + self.mouse-x;
+                        card.sy = self.absolute-position.y + self.mouse-y;
+                        card.ox = card.cw; card.oy = card.ch;
+                        card.drag-w = card.cw; card.drag-h = card.ch;
+                        card.sizing = true;
+                    }
+                    if (ev.kind == PointerEventKind.up && card.sizing) {
+                        if (card.fits) { Ui.home-place(i, it.x, it.y, card.tw, card.th); }
+                        card.sizing = false;
+                        Ui.home-live(-1, 0, 0, 0, 0);
                     }
                 }
-            }
-            Rectangle { height: 6px; }
-            HorizontalLayout { padding-left: 10px; Caps { text: "RECENT"; color: Theme.faint; } }
-            for t[i] in Ui.recent-notes: Rectangle {
-                height: 34px;
-                border-radius: 14px;
-                background: nta.has-hover ? #232326 : transparent;
-                HorizontalLayout {
-                    padding-left: 10px; spacing: 10px;
-                    Icon { name: "description"; size: 16px; color: Theme.dim; width: 16px; }
-                    Text { text: t; overflow: elide; vertical-alignment: center; font-family: Theme.sans; font-size: 13px; color: Theme.fg; horizontal-stretch: 1; }
+                moved => {
+                    if (card.sizing) {
+                        card.drag-w = max(80px, card.ox + self.absolute-position.x + self.mouse-x - card.sx);
+                        card.drag-h = max(80px, card.oy + self.absolute-position.y + self.mouse-y - card.sy);
+                        Ui.home-live(i, card.cx, card.cy, card.drag-w, card.drag-h);
+                    }
                 }
-                nta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-note-open(t); } }
-            }
-            Rectangle { vertical-stretch: 1; }
-        }
-    }
-    // Bluetooth : les appareils, d'un clic ; SCAN en cherche de nouveaux.
-    Card {
-        gx: 4; gy: 2; w: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        VerticalLayout {
-            padding: 12px; padding-top: 14px; spacing: 4px;
-            HorizontalLayout {
-                padding-left: 8px; spacing: 6px;
-                VerticalLayout { alignment: center; horizontal-stretch: 1; Caps { text: "BLUETOOTH"; color: Theme.fg; } }
-                if Ui.bt-on: Chip { text: root.bt-scan ? "SCANNING" : "SCAN"; on: root.bt-scan; clicked => { root.bt-scan = !root.bt-scan; Ui.home-bt-scan(root.bt-scan); } }
-                Chip { text: Ui.bt-on ? "ON" : "OFF"; on: Ui.bt-on; clicked => { Ui.toggle-bt(); } }
-            }
-            Rectangle { height: 2px; }
-            if !Ui.bt-on || !Ui.bt-present: VerticalLayout { alignment: center; vertical-stretch: 1;
-                Icon { name: "bluetooth_disabled"; size: 34px; color: Theme.faint; }
-            }
-            if Ui.bt-on && Ui.bt-present: Flickable {
-                vertical-stretch: 1;
-                viewport-height: devs.preferred-height;
-                devs := VerticalLayout {
-                    width: parent.width;
-                    spacing: 1px;
-                    for d[i] in Ui.devices: LinkRow { icon: d.icon; label: d.name; sub: d.sub; on: d.connected; clicked => { Ui.bt-click(i); } }
-                    if Ui.devices.length == 0: Caps { text: "NO DEVICES · SCAN"; color: Theme.faint; x: 8px; }
+                // La poignée : trois points en coin.
+                for d in [[20, 26], [26, 20], [26, 26]]: Rectangle {
+                    x: d[0] * 1px - 2px; y: d[1] * 1px - 2px; width: 4px; height: 4px; border-radius: 2px; background: Theme.fg;
                 }
+            }
+            if root.edit: Rectangle {
+                x: parent.width - 34px; y: 8px; width: 26px; height: 26px; border-radius: 13px;
+                background: xta.has-hover ? Theme.red : #2c2c30;
+                animate background { duration: Theme.fast; }
+                Icon { name: "close"; size: 15px; color: Theme.fg; }
+                xta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-toggle(i, false); } }
             }
         }
     }
-    // Son et luminosité : deux grands curseurs debout
-    Card {
-        gx: 6; gy: 2; h: 2; cell: root.cell; gap: root.gap; shown: root.on; app: "";
-        HorizontalLayout {
-            padding: 14px; spacing: 10px;
-            VSlider { icon: "light_mode"; value: Ui.brightness; moved(v) => { Ui.set-brightness(v); } }
-            VSlider { icon: Ui.muted ? "volume_off" : "volume_up"; value: Ui.muted ? 0 : Ui.volume;
-                moved(v) => { Ui.set-volume(v); } icon-clicked => { Ui.toggle-mute(); } }
+
+    // En bas : les widgets à ajouter (en édition), et le bouton qui ouvre ou ferme l'édition.
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 46px;
+        width: palette.preferred-width;
+        height: 36px;
+        opacity: root.edit ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: Theme.med; }
+        palette := HorizontalLayout {
+            spacing: 6px;
+            if Ui.home-palette.length == 0: VerticalLayout { alignment: center; Caps { text: "EVERY WIDGET IS PLACED · DRAG TO MOVE · CORNER TO RESIZE"; color: Theme.dim; } }
+            for n in Ui.home-palette: Rectangle {
+                width: add.preferred-width + 26px;
+                border-radius: 18px;
+                background: pta.has-hover ? Theme.fg : Theme.card;
+                border-width: 1px; border-color: Theme.line;
+                animate background { duration: Theme.fast; }
+                add := HorizontalLayout {
+                    x: 13px; width: self.preferred-width; spacing: 6px;
+                    Icon { name: n.icon; size: 16px; width: 16px; color: pta.has-hover ? Theme.bg : Theme.fg; }
+                    Caps { text: "+ " + n.label; color: pta.has-hover ? Theme.bg : Theme.fg; }
+                }
+                pta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-toggle(n.id, true); } }
+            }
+            Rectangle {
+                width: reset.preferred-width + 26px;
+                border-radius: 18px;
+                background: rsta.has-hover ? #2c2c30 : Theme.card;
+                border-width: 1px; border-color: Theme.line;
+                reset := Caps { text: "RESET"; color: Theme.dim; horizontal-alignment: center; }
+                rsta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-reset(); } }
+            }
         }
+    }
+    Rectangle {
+        x: root.width - 60px;
+        y: root.height - 46px;
+        width: 36px; height: 36px; border-radius: 18px;
+        opacity: root.t;
+        visible: root.t > 0.01;
+        background: root.edit ? Theme.fg : eta.has-hover ? Theme.card-hi : Theme.card;
+        border-width: 1px; border-color: Theme.line;
+        animate background { duration: Theme.fast; }
+        Icon { name: root.edit ? "check" : "dashboard_customize"; size: 17px; color: root.edit ? Theme.bg : Theme.dim; }
+        eta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-edit = !Ui.home-edit; } }
     }
 }
 

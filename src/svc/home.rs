@@ -52,7 +52,7 @@ pub fn refresh() {
                 .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path().file_stem()?.to_string_lossy().into_owned())))
                 .collect();
             recent.sort_by(|a, b| b.0.cmp(&a.0));
-            let recent: Vec<String> = recent.into_iter().take(6).map(|r| r.1).collect();
+            let recent: Vec<String> = recent.into_iter().take(14).map(|r| r.1).collect();
             let dl = newest(&home().join("Downloads"), None)
                 .map(|(p, t)| (p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), ago(t)))
                 .unwrap_or_default();
@@ -68,6 +68,7 @@ pub fn refresh() {
     );
     sample();
     push_day();
+    crate::svc::launcher::home_apps();
 }
 
 thread_local! {
@@ -197,4 +198,200 @@ pub fn wire(ui: &crate::Ui) {
         let _ = std::fs::write(&state, serde_json::to_vec(&v).unwrap_or_default());
         crate::apps::open("notes");
     });
+}
+
+// ── La grille : quelles cartes, où, de quelle taille ─────────────────────────
+
+/// Une sorte de widget : nom, étiquette, icône, taille minimale, puis sa place par défaut (x, y, l, h)
+/// dans un bloc de 9 × 4 centré.
+pub const KINDS: &[(&str, &str, &str, (i32, i32), (i32, i32, i32, i32))] = &[
+    ("clock", "CLOCK", "schedule", (2, 1), (0, 0, 2, 1)),
+    ("battery", "BATTERY", "battery_full", (1, 1), (2, 0, 1, 1)),
+    ("system", "SYSTEM", "memory", (1, 1), (3, 0, 1, 1)),
+    ("wifi", "WI-FI", "wifi", (2, 2), (4, 0, 2, 2)),
+    ("capture", "CAPTURE", "crop", (1, 1), (6, 0, 1, 1)),
+    ("quick", "QUICK", "toggle_on", (2, 1), (0, 1, 2, 1)),
+    ("music", "MUSIC", "music_note", (2, 1), (2, 1, 2, 1)),
+    ("session", "SESSION", "power_settings_new", (1, 1), (6, 1, 1, 1)),
+    ("agenda", "AGENDA", "event", (2, 1), (0, 2, 2, 2)),
+    ("notes", "NOTES", "edit_note", (2, 1), (2, 2, 2, 2)),
+    ("bluetooth", "BLUETOOTH", "bluetooth", (2, 2), (4, 2, 2, 2)),
+    ("sound", "SOUND", "volume_up", (1, 2), (6, 2, 1, 2)),
+    ("apps", "APPS", "apps", (1, 1), (7, 0, 2, 4)),
+];
+
+/// Une carte dans la grille (en cases) ; `on` : posée.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Slot {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub on: bool,
+}
+
+thread_local! {
+    static LAYOUT: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) }; // une par sorte, dans l'ordre de KINDS
+    static GRID: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) }; // le plus grand écran
+    static ITEMS: std::rc::Rc<slint::VecModel<crate::HomeItem>> = Default::default(); // le même modèle pour tous les écrans
+}
+
+fn layout_file() -> PathBuf {
+    crate::shell::state_dir().join("home.json")
+}
+
+/// La disposition de départ, centrée ; ce qui ne tient pas dans la grille n'est pas posé.
+fn default_layout(cols: i32, rows: i32) -> Vec<Slot> {
+    let (dx, dy) = (((cols - 9) / 2).max(0), ((rows - 4) / 2).max(0));
+    KINDS.iter().map(|k| {
+        let (x, y, w, h) = k.4;
+        Slot { x: x + dx, y: y + dy, w, h, on: x + dx + w <= cols && y + dy + h <= rows }
+    }).collect()
+}
+
+fn overlaps(a: &Slot, x: i32, y: i32, w: i32, h: i32) -> bool {
+    a.on && x < a.x + a.w && a.x < x + w && y < a.y + a.h && a.y < y + h
+}
+
+/// La carte `i` tient-elle là, sans en chevaucher une autre ? (Le bord de l'écran, c'est Slint qui le sait.)
+fn fits(layout: &[Slot], i: usize, x: i32, y: i32, w: i32, h: i32) -> bool {
+    x >= 0 && y >= 0 && w >= 1 && h >= 1 && layout.iter().enumerate().all(|(j, s)| j == i || !overlaps(s, x, y, w, h))
+}
+
+/// La première place libre pour une carte de cette taille, rangée par rangée.
+fn free_spot(layout: &[Slot], i: usize, w: i32, h: i32, (cols, rows): (i32, i32)) -> Option<(i32, i32)> {
+    (0..=rows - h).flat_map(|y| (0..=cols - w).map(move |x| (x, y))).find(|&(x, y)| fits(layout, i, x, y, w, h))
+}
+
+/// Envoie la disposition aux écrans et au fond, et l'enregistre.
+fn push_layout(save: bool) {
+    let layout = LAYOUT.with(|l| l.borrow().clone());
+    ITEMS.with(|m| {
+        use slint::Model;
+        for (i, (s, k)) in layout.iter().zip(KINDS).enumerate() {
+            let item = crate::HomeItem { kind: k.0.into(), x: s.x, y: s.y, w: s.w, h: s.h, min_w: k.3.0, min_h: k.3.1, on: s.on };
+            if i >= m.row_count() {
+                m.push(item);
+            } else if m.row_data(i).as_ref() != Some(&item) {
+                m.set_row_data(i, item); // en place : la carte glisse au lieu de renaître
+            }
+        }
+    });
+    let palette: Vec<crate::Node> = layout.iter().zip(KINDS).enumerate().filter(|(_, (s, _))| !s.on)
+        .map(|(i, (_, k))| crate::Node { id: i as i32, label: k.1.into(), icon: k.2.into(), current: false }).collect();
+    each(|u| u.set_home_palette(crate::shell::model(palette.clone())));
+    crate::wallpaper::layout(layout.iter().map(|s| (s.x, s.y, s.w, s.h, s.on)).collect());
+    if save {
+        let map: serde_json::Map<String, serde_json::Value> =
+            layout.iter().zip(KINDS).map(|(s, k)| (k.0.to_string(), serde_json::to_value(s).unwrap_or_default())).collect();
+        let _ = std::fs::write(layout_file(), serde_json::to_vec_pretty(&map).unwrap_or_default());
+    }
+}
+
+/// Un écran annonce sa grille : au premier, on charge la disposition (ou celle de départ).
+fn grid(cols: i32, rows: i32) {
+    if cols < 1 || rows < 1 {
+        return;
+    }
+    let g = GRID.with(|g| g.get());
+    GRID.with(|c| c.set((g.0.max(cols), g.1.max(rows))));
+    if LAYOUT.with(|l| !l.borrow().is_empty()) || cols < 4 {
+        return; // déjà chargée, ou fenêtre pas encore à sa taille
+    }
+    let saved: Option<serde_json::Map<String, serde_json::Value>> = std::fs::read(layout_file()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let base = default_layout(cols, rows);
+    let layout = match saved {
+        // Une sorte ajoutée depuis l'enregistrement n'est pas posée : on la trouve dans la palette.
+        Some(m) => KINDS.iter().zip(&base).map(|(k, d)| m.get(k.0).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(Slot { on: false, ..*d })).collect(),
+        None => base,
+    };
+    LAYOUT.with(|l| *l.borrow_mut() = layout);
+    push_layout(false);
+}
+
+fn place(i: usize, x: i32, y: i32, w: i32, h: i32) {
+    let ok = LAYOUT.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(k) = KINDS.get(i) else { return false };
+        if i >= l.len() || w < k.3.0 || h < k.3.1 || !fits(&l, i, x, y, w, h) {
+            return false;
+        }
+        l[i] = Slot { x, y, w, h, on: true };
+        true
+    });
+    if ok {
+        push_layout(true);
+    }
+}
+
+fn toggle(i: usize, on: bool) {
+    let ok = LAYOUT.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(s) = l.get(i).copied() else { return false };
+        if !on {
+            l[i].on = false;
+            return true;
+        }
+        // À sa taille d'avant si elle tient encore quelque part, sinon à sa taille minimale.
+        let grid = GRID.with(|g| g.get());
+        let min = KINDS[i].3;
+        let spot = free_spot(&l, i, s.w, s.h, grid).map(|p| (p, (s.w, s.h))).or_else(|| free_spot(&l, i, min.0, min.1, grid).map(|p| (p, min)));
+        let Some(((x, y), (w, h))) = spot else { return false };
+        l[i] = Slot { x, y, w, h, on: true };
+        true
+    });
+    if ok {
+        push_layout(true);
+    }
+}
+
+fn reset() {
+    let (cols, rows) = GRID.with(|g| g.get());
+    LAYOUT.with(|l| *l.borrow_mut() = default_layout(cols, rows));
+    push_layout(true);
+}
+
+/// Banc d'essai et scripts : `dot ipc call home place clock 0 0 2 1`, `home add apps`, `home remove apps`, `home reset`.
+pub fn command(args: &[&str]) -> bool {
+    let index = |k: &str| KINDS.iter().position(|x| x.0 == k);
+    let n = |s: &str| s.parse::<i32>().unwrap_or(-1);
+    match args {
+        ["place", k, x, y, w, h] => index(k).map(|i| place(i, n(x), n(y), n(w), n(h))).is_some(),
+        ["add", k] => index(k).map(|i| toggle(i, true)).is_some(),
+        ["remove", k] => index(k).map(|i| toggle(i, false)).is_some(),
+        ["reset"] => { reset(); true }
+        ["edit", on] => { each(|u| u.set_home_edit(*on == "true")); true }
+        _ => false,
+    }
+}
+
+pub fn wire_grid(ui: &crate::Ui) {
+    ui.set_home_items(ITEMS.with(|m| m.clone()).into());
+    ui.on_home_grid(grid);
+    ui.on_home_fits(|i, x, y, w, h| LAYOUT.with(|l| fits(&l.borrow(), i as usize, x, y, w, h)));
+    ui.on_home_place(|i, x, y, w, h| place(i as usize, x, y, w, h));
+    ui.on_home_toggle(|i, on| toggle(i as usize, on));
+    ui.on_home_reset(reset);
+    ui.on_home_launch(crate::svc::launcher::home_launch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grid_places_without_overlap() {
+        let l = default_layout(12, 7);
+        assert!(l.iter().all(|s| s.on));
+        // Aucune carte de départ n'en chevauche une autre.
+        for (i, s) in l.iter().enumerate() {
+            assert!(fits(&l, i, s.x, s.y, s.w, s.h), "{}", KINDS[i].0);
+        }
+        // Sur l'horloge : refusé ; une case libre : trouvée.
+        assert!(!fits(&l, 1, l[0].x, l[0].y, 1, 1));
+        let spot = free_spot(&l, 0, 2, 1, (12, 7)).unwrap();
+        assert!(fits(&l, 0, spot.0, spot.1, 2, 1));
+        // Écran étroit : les applis (colonnes 7-8) ne tiennent pas, le reste si.
+        let small = default_layout(7, 4);
+        assert!(!small[12].on && small[..12].iter().all(|s| s.on));
+    }
 }

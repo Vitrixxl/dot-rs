@@ -131,20 +131,59 @@ pub fn search(q: &str) {
     });
     SHOWN.with(|s| *s.borrow_mut() = shown.clone());
     show(&shown);
-    // Les icônes manquantes : chargées à part, puis la liste redessinée.
+    load_icons(&shown, || show(&SHOWN.with(|s| s.borrow().clone())));
+}
+
+/// Les icônes manquantes : chargées à part, puis `then` redessine la liste.
+fn load_icons(shown: &[Entry], then: fn()) {
     let missing: Vec<String> = shown.iter().map(|e| e.icon.clone()).filter(|i| ICONS.with(|c| !c.borrow().contains_key(i))).collect();
     if !missing.is_empty() {
         background(
             move || missing.into_iter().map(|i| { let p = icons::find(&i).and_then(|f| icons::load(&f, 56)); (i, p) }).collect::<Vec<(String, Option<Pixels>)>>(),
-            |loaded| {
+            move |loaded| {
                 ICONS.with(|c| {
                     for (i, p) in loaded {
                         c.borrow_mut().insert(i, p.map(|p| (slint::Image::from_rgba8(p.clone()), slint::Image::from_rgba8(icons::gray(&p)))));
                     }
                 });
-                show(&SHOWN.with(|s| s.borrow().clone()));
+                then();
             },
         );
+    }
+}
+
+thread_local! {
+    static HOME_APPS: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Le widget Apps de l'accueil : toutes les applis, les plus lancées d'abord, puis par nom.
+pub fn home_apps() {
+    if ENTRIES.with(|e| e.borrow().is_empty()) {
+        background(scan, |es| {
+            if !es.is_empty() {
+                ENTRIES.with(|e| *e.borrow_mut() = es);
+                home_apps();
+            }
+        });
+        return;
+    }
+    let uses = with(|s| s.settings.launches.clone());
+    let mut all = ENTRIES.with(|e| e.borrow().clone());
+    all.sort_by_cached_key(|e| (std::cmp::Reverse(uses.get(&e.id).copied().unwrap_or(0)), e.name.to_lowercase()));
+    all.truncate(96);
+    HOME_APPS.with(|h| *h.borrow_mut() = all.clone());
+    show_home();
+    load_icons(&all, show_home);
+}
+
+fn show_home() {
+    let apps: Vec<App> = HOME_APPS.with(|h| h.borrow().iter().map(app).collect());
+    each(|u| u.set_home_apps(model(apps.clone())));
+}
+
+pub fn home_launch(i: i32) {
+    if let Some(e) = HOME_APPS.with(|h| h.borrow().get(i as usize).cloned()) {
+        run(&e);
     }
 }
 

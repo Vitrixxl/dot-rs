@@ -559,6 +559,12 @@ impl PointerHandler for State {
                 w.pointer(&e.surface, &e.kind, e.position);
             }
             let Some(s) = self.surfs.iter().find(|s| s.surface == e.surface) else { continue };
+            // L'accueil couvre le fond : il lui passe la souris, pour que les points s'allument toujours.
+            if let crate::platform::Role::Layer { namespace: "dot-home", output: Some(out), .. } = &*s.win.role.borrow() {
+                for w in self.wallpapers.iter_mut() {
+                    w.pointer_over_home(out, &e.kind, e.position);
+                }
+            }
             let win = s.win.window();
             let position = LogicalPosition::new(e.position.0 as f32, e.position.1 as f32);
             match e.kind {
