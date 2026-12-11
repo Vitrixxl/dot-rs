@@ -197,4 +197,28 @@ impl Platform for DotPlatform {
     fn duration_since_start(&self) -> core::time::Duration {
         self.start.elapsed()
     }
+    /// Copier/coller des champs de texte, par wl-clipboard (le protocole data-control, sans focus à garder).
+    /// La sélection primaire est ignorée : Slint la réécrit à chaque glissé de la souris.
+    fn set_clipboard_text(&self, text: &str, clipboard: slint::platform::Clipboard) {
+        if clipboard != slint::platform::Clipboard::DefaultClipboard {
+            return;
+        }
+        let Ok(mut c) = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).spawn() else { return };
+        let text = text.to_owned();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            if let Some(mut i) = c.stdin.take() {
+                let _ = i.write_all(text.as_bytes());
+            }
+            let _ = c.wait();
+        });
+    }
+    // ponytail: bloque la boucle le temps de wl-paste (quelques ms) ; une app source figée la figerait aussi.
+    fn clipboard_text(&self, clipboard: slint::platform::Clipboard) -> Option<String> {
+        if clipboard != slint::platform::Clipboard::DefaultClipboard {
+            return None;
+        }
+        let out = std::process::Command::new("wl-paste").args(["-n", "-t", "text"]).stderr(std::process::Stdio::null()).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
 }
