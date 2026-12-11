@@ -18,6 +18,9 @@ export component Shot inherits Window {
     property <ShotRect> sel;
     property <ShotRect> hover: { x: 0, y: 0, w: root.width, h: root.height };
     property <ShotRect> shown: dragging ? sel : hover;
+    in property <length> window-radius; // l'arrondi des fenêtres de Hyprland
+    // Sur une fenêtre (pas une zone tirée, pas l'écran entier), le cadre prend son arrondi.
+    property <length> r: !dragging && (hover.w < root.width || hover.h < root.height) ? window-radius : 0;
 
     // Écran figé : l'image assombrie, et la vraie seulement dans la sélection. Bouger la sélection ne
     // repeint que ce qui change, pas tout l'écran (le voile en quatre rectangles repeignait tout).
@@ -25,6 +28,7 @@ export component Shot inherits Window {
     if !root.live: Rectangle {
         x: root.shown.x; y: root.shown.y; width: root.shown.w; height: root.shown.h;
         clip: true;
+        border-radius: root.r;
         Image { x: -root.shown.x; y: -root.shown.y; width: root.width; height: root.height; source: root.frozen; image-fit: fill; }
     }
     // Enregistrement : l'écran vivant, voilé autour.
@@ -37,8 +41,9 @@ export component Shot inherits Window {
         x: root.shown.x; y: root.shown.y; width: root.shown.w; height: root.shown.h;
         // Pas d'animation : chaque image animée repeindrait une grande zone.
         border-width: 1px;
+        border-radius: root.r;
         border-color: root.record ? Theme.red : Theme.fg;
-        for i in 4: Rectangle {
+        for i in (root.r == 0 ? 4 : 0): Rectangle {
             x: (Math.mod(i, 2) == 1 ? parent.width : 0) - 3.5px;
             y: (i > 1 ? parent.height : 0) - 3.5px;
             width: 7px; height: 7px; border-radius: 3.5px;

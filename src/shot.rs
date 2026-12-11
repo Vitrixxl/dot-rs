@@ -106,15 +106,17 @@ pub fn take(mode: &str, save: bool) {
                     t("decoded");
                     let mons: Value = request("j/monitors").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
                     let clients: Value = request("j/clients").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-                    (screen, img, mons, clients)
+                    // L'arrondi des fenêtres, pour que le cadre épouse celle sous la souris.
+                    let round = request("j/getoption decoration:rounding").and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["int"].as_f64()).unwrap_or(0.0);
+                    (screen, img, mons, clients, round)
                 },
-                move |(screen, img, mons, clients)| show(screen, img, mons, clients, save, record),
+                move |(screen, img, mons, clients, round)| show(screen, img, mons, clients, round as f32, save, record),
             );
         }
     }
 }
 
-fn show(screen: String, img: Option<(image::RgbaImage, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>, mons: Value, clients: Value, save: bool, record: bool) {
+fn show(screen: String, img: Option<(image::RgbaImage, slint::SharedPixelBuffer<slint::Rgba8Pixel>)>, mons: Value, clients: Value, round: f32, save: bool, record: bool) {
     if !record && img.is_none() {
         return;
     }
@@ -141,6 +143,7 @@ fn show(screen: String, img: Option<(image::RgbaImage, slint::SharedPixelBuffer<
         },
         || Shot::new().unwrap(),
     );
+    win.set_window_radius(round);
     win.set_live(record);
     win.set_record(record);
     if let Some((i, dim)) = &img {
