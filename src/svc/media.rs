@@ -80,6 +80,7 @@ pub fn push() {
             a.1.clone()
         })
     });
+    crate::svc::spectrum::playing(m.playing);
     each(|u| {
         u.set_has_player(m.has);
         u.set_playing(m.playing);

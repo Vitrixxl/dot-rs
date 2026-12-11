@@ -160,6 +160,7 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
         crate::svc::wire(&hui);
         crate::svc::home::wire(&hui);
         crate::svc::home::wire_grid(&hui);
+        crate::svc::spectrum::wire(&hui);
         let out = name.clone();
         hui.on_home_live(move |i, x, y, w, h| crate::wallpaper::live(&out, (i >= 0).then_some((i as usize, [x, y, w, h]))));
         if let Some(a) = adapter(home.window()) {
@@ -301,4 +302,5 @@ pub fn home(name: &str, shown: bool) {
     let any = with(|s| s.screens.iter().any(|s| s.home.global::<Ui>().get_home_shown()));
     crate::svc::home::sampling(any);
     crate::svc::home_shown(any);
+    crate::svc::spectrum::home_shown(any);
 }

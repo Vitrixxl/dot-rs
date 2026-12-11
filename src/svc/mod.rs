@@ -9,6 +9,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod clip;
 pub mod home;
+pub mod spectrum;
 pub mod hypr;
 pub mod launcher;
 pub mod media;

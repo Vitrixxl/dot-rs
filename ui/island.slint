@@ -126,6 +126,7 @@ export global Ui {
     in property <[HomeItem]> home-items;
     in property <[Node]> home-palette; // celles qu'on peut ajouter
     in property <[App]> home-apps;
+    in property <[float]> spectrum; // le son qui sort, par bande de fréquence (0 à 1)
     in-out property <bool> home-edit;
     callback home-grid(int, int); // colonnes, rangées de cet écran
     pure callback home-fits(int, int, int, int, int) -> bool; // la carte i tient-elle en x, y, l, h ?
@@ -1363,33 +1364,33 @@ component QuickW inherits Rectangle {
 }
 
 // Musique : à plat dans une carte basse, la pochette en grand dans une carte haute. Dès qu'il y a
-// la place (carte large ou haute), le volume s'y règle aussi ; le tout reste centré.
-component MusicVolume inherits Slider {
-    height: 42px;
-    background: #232326;
-    icon: Ui.muted ? "volume_off" : "volume_up";
-    value: Ui.muted ? 0 : Ui.volume;
-    moved(v) => { Ui.set-volume(v); }
-    icon-clicked => { Ui.toggle-mute(); }
+// la place (carte large ou haute), le son se voit : une barre par bande de fréquence.
+component Wave inherits Rectangle {
+    property <length> step: self.width / max(1, Ui.spectrum.length);
+    for v[i] in Ui.spectrum: Rectangle {
+        width: clamp(root.step * 0.42, 2px, 5px);
+        x: i * root.step + (root.step - self.width) / 2;
+        // Au repos, un point ; en musique, une barre centrée, comme une onde.
+        height: max(self.width, v * root.height);
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: v > 0.03 ? Theme.fg : Theme.faint;
+        animate height { duration: 60ms; easing: linear; }
+        animate background { duration: 200ms; }
+    }
 }
 component MusicInfo inherits VerticalLayout {
-    in property <int> volume; // 0 : pas de curseur, 1 : à côté des boutons, 2 : dessous
     spacing: 3px;
     Caps { text: Ui.has-player ? (Ui.playing ? "PLAYING" : "PAUSED") : "MUSIC"; color: Ui.playing ? Theme.red : Theme.dim; }
     Text { text: Ui.has-player ? Ui.track : "Nothing playing"; overflow: elide; font-family: Theme.sans; font-size: 15px; font-weight: 600; color: Theme.fg; }
     Caps { text: Ui.artist; overflow: elide; }
     Rectangle { vertical-stretch: 1; }
     HorizontalLayout {
-        spacing: 6px;
+        spacing: 6px; alignment: center;
         IconButton { icon: "skip_previous"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("previous"); } }
         IconButton { icon: Ui.playing ? "pause" : "play_arrow"; size: 42px; active: Ui.has-player; clicked => { Ui.media("toggle"); } }
         IconButton { icon: "skip_next"; size: 42px; tint: Ui.has-player ? Theme.fg : Theme.faint; clicked => { Ui.media("next"); } }
-        if root.volume == 1: Rectangle { width: 6px; }
-        if root.volume == 1: MusicVolume { horizontal-stretch: 1; }
-        if root.volume != 1: Rectangle { horizontal-stretch: 1; }
     }
-    if root.volume == 2: Rectangle { height: 5px; }
-    if root.volume == 2: MusicVolume { }
 }
 component MusicArt inherits Rectangle {
     border-radius: 20px; background: Theme.card-hi; clip: true;
@@ -1399,21 +1400,19 @@ component MusicArt inherits Rectangle {
 component MusicW inherits Rectangle {
     property <bool> tall: self.height > 250px;
     property <bool> wide: self.width > 440px;
-    // Ce qui reste à côté de la pochette, sans dépasser une largeur lisible.
-    property <length> beside: self.width - 32px - 16px - (self.height - 32px);
     if !root.tall: HorizontalLayout {
-        padding: 16px; spacing: 16px; alignment: center;
+        padding: 16px; spacing: 16px;
         MusicArt { width: self.height; }
-        MusicInfo { width: min(root.beside, 460px); volume: root.wide ? 1 : 0; }
+        MusicInfo { horizontal-stretch: 1; }
+        if root.wide: Wave { width: min(260px, root.width * 0.32); }
     }
     if root.tall: VerticalLayout {
-        padding: 16px; spacing: 14px;
+        padding: 16px; spacing: 12px;
         HorizontalLayout { alignment: center; vertical-stretch: 1;
-            MusicArt { width: min(root.width - 32px, root.height - 32px - 14px - info.height); height: self.width; }
+            MusicArt { width: min(root.width - 32px, root.height - 32px - 24px - 104px - 44px); height: self.width; }
         }
-        HorizontalLayout { alignment: center;
-            info := MusicInfo { width: min(root.width - 32px, 460px); height: root.wide ? 104px : 151px; volume: root.wide ? 1 : 2; }
-        }
+        Wave { height: 44px; }
+        MusicInfo { height: 104px; }
     }
 }
 
