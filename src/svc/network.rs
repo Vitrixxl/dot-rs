@@ -12,12 +12,14 @@ struct Wifi {
     on: bool,
     device: bool,
     name: String,
+    joining: String, // NetworkManager s'y connecte en ce moment, qu'on l'ait demandé ici ou non
     nets: Vec<Net>,
 }
 
 thread_local! {
     static W: RefCell<Wifi> = RefCell::new(Wifi::default());
-    static BUSY: RefCell<Option<String>> = const { RefCell::new(None) };
+    static BUSY: RefCell<Option<String>> = const { RefCell::new(None) }; // ce qu'on a demandé d'ici, pas encore fini
+    static FAILED: RefCell<Option<String>> = const { RefCell::new(None) }; // la dernière connexion ratée, quelques secondes
     static SCAN: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static SHARE: RefCell<(Vec<QrDot>, i32, bool, String)> = RefCell::new((Vec::new(), 0, false, String::new()));
 }
@@ -39,7 +41,13 @@ fn fields(line: &str) -> Vec<String> {
 
 fn read(rescan: bool) -> Wifi {
     let on = output(&["nmcli", "-t", "radio", "wifi"]).is_some_and(|s| s.trim() == "enabled");
-    let device = output(&["nmcli", "-t", "-f", "TYPE", "dev"]).is_some_and(|s| s.lines().any(|l| l == "wifi"));
+    let card = output(&["nmcli", "-t", "-f", "DEVICE,TYPE", "dev"]).unwrap_or_default().lines().map(fields).find(|f| f.get(1).is_some_and(|t| t == "wifi")).map(|f| f[0].clone());
+    let device = card.is_some();
+    // L'état de la carte, par son numéro (le texte suit la langue du système) : de 40 à 90, elle se connecte.
+    let state = card.and_then(|c| output(&["nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.CONNECTION", "dev", "show", &c])).unwrap_or_default();
+    let field = |k: &str| state.lines().map(fields).find(|f| f[0] == k).and_then(|f| f.get(1).cloned()).unwrap_or_default();
+    let code: u32 = field("GENERAL.STATE").split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let joining = if (40..100).contains(&code) { field("GENERAL.CONNECTION") } else { String::new() };
     let known: Vec<String> = output(&["nmcli", "-t", "-f", "NAME,TYPE", "con", "show"]).unwrap_or_default().lines()
         .map(fields).filter(|f| f.get(1).is_some_and(|t| t == "802-11-wireless")).map(|f| f[0].clone()).collect();
     let mut nets: Vec<Net> = Vec::new();
@@ -62,11 +70,12 @@ fn read(rescan: bool) -> Wifi {
             known: known.contains(&f[1]),
             secure: !f[3].is_empty() && f[3] != "--",
             busy: false,
+            failed: false,
         });
     }
     nets.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.known.cmp(&a.known)).then(b.strength.total_cmp(&a.strength)));
     let name = nets.iter().find(|n| n.connected).map(|n| n.name.to_string()).unwrap_or_default();
-    Wifi { on, device, name, nets }
+    Wifi { on, device, name, joining, nets }
 }
 
 fn refresh(rescan: bool) {
@@ -92,9 +101,17 @@ pub fn start() {
 pub fn push() {
     let w = W.with(|w| w.borrow().clone());
     let busy = BUSY.with(|b| b.borrow().clone());
-    let nets: Vec<Net> = w.nets.iter().cloned().map(|mut n| { n.busy = busy.as_deref() == Some(n.name.as_str()); n }).collect();
+    let lost = FAILED.with(|f| f.borrow().clone());
+    let nets: Vec<Net> = w.nets.iter().cloned().map(|mut n| {
+        n.busy = busy.as_deref() == Some(n.name.as_str()) || (!n.connected && w.joining == n.name.as_str());
+        n.failed = lost.as_deref() == Some(n.name.as_str());
+        n
+    }).collect();
+    // Pour la tuile : on rejoint un réseau (se déconnecter n'en est pas un).
+    let joining = nets.iter().find(|n| n.busy && !n.connected).map(|n| n.name.to_string()).unwrap_or_else(|| w.joining.clone());
     let (dots, size, failed, name) = SHARE.with(|s| s.borrow().clone());
     each(|u| {
+        u.set_wifi_joining(joining.as_str().into());
         u.set_wifi_on(w.on);
         u.set_wifi_device(w.device);
         u.set_wifi_name(w.name.as_str().into());
@@ -122,10 +139,20 @@ pub fn scanning(on: bool) {
 }
 
 fn connect(argv: Vec<String>, name: String) {
-    BUSY.with(|b| *b.borrow_mut() = Some(name));
+    BUSY.with(|b| *b.borrow_mut() = Some(name.clone()));
+    FAILED.with(|f| *f.borrow_mut() = None);
     push();
-    background(move || { let a: Vec<&str> = argv.iter().map(String::as_str).collect(); output(&a) }, |_| {
+    background(move || { let a: Vec<&str> = argv.iter().map(String::as_str).collect(); output(&a).is_some() }, move |ok| {
         BUSY.with(|b| *b.borrow_mut() = None);
+        if !ok { // mauvais mot de passe, réseau parti… : on le dit cinq secondes sur sa ligne
+            FAILED.with(|f| *f.borrow_mut() = Some(name.clone()));
+            slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
+                if FAILED.with(|f| f.borrow().as_deref() == Some(name.as_str())) {
+                    FAILED.with(|f| *f.borrow_mut() = None);
+                    push();
+                }
+            });
+        }
         refresh(false);
     });
 }

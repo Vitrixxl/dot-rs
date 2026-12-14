@@ -8,7 +8,7 @@ export struct Notif { id: int, app: string, summary: string, body: string, image
 export struct Event { when: string, title: string, place: string, color: color, has-color: bool, current: bool }
 export struct TrayItem { icon: image, title: string }
 export struct MenuEntry { label: string, enabled: bool, separator: bool, check: string, sub: bool }
-export struct Net { name: string, strength: float, connected: bool, known: bool, secure: bool, busy: bool }
+export struct Net { name: string, strength: float, connected: bool, known: bool, secure: bool, busy: bool, failed: bool }
 export struct Dev { name: string, icon: string, sub: string, connected: bool }
 export struct Node { id: int, label: string, icon: string, current: bool }
 export struct Stream { id: int, name: string, volume: float, muted: bool }
@@ -54,6 +54,7 @@ export global Ui {
     // Centre de contrôle
     in property <[Event]> agenda;
     in property <bool> wifi-on; in property <bool> wifi-device; in property <string> wifi-name;
+    in property <string> wifi-joining; // le réseau auquel on est en train de se connecter
     in property <bool> bt-on; in property <bool> bt-present; in property <string> bt-sub;
     in property <bool> night;
     in property <string> profile: "balanced"; // power-saver | balanced | performance
@@ -721,7 +722,7 @@ component ControlMain inherits VerticalLayout {
         Row {
             Tile {
                 icon: Ui.wifi-on ? "wifi" : "wifi_off"; label: "Wi-Fi";
-                sub: !Ui.wifi-on ? "OFF" : Ui.wifi-name != "" ? Ui.wifi-name : "NOT CONNECTED";
+                sub: !Ui.wifi-on ? "OFF" : Ui.wifi-joining != "" ? "CONNECTING…" : Ui.wifi-name != "" ? Ui.wifi-name : "NOT CONNECTED";
                 on: Ui.wifi-on; more: true;
                 toggled => { Ui.toggle-wifi(); } opened => { Ui.page = "wifi"; }
             }
@@ -835,7 +836,7 @@ component WifiPage inherits VerticalLayout {
                 ListRow {
                     icon: n.strength > 0.66 ? "wifi" : n.strength > 0.33 ? "wifi_2_bar" : "wifi_1_bar";
                     label: n.name;
-                    sub: n.connected ? "CONNECTED" : n.busy ? "CONNECTING…" : n.known ? "SAVED" : "";
+                    sub: n.busy ? (n.connected ? "DISCONNECTING…" : "CONNECTING…") : n.failed ? "FAILED" : n.connected ? "CONNECTED" : n.known ? "SAVED" : "";
                     trailing: n.secure ? "lock" : "";
                     highlight: n.connected;
                     action: n.known ? "qr_code_2" : "";
@@ -1312,7 +1313,7 @@ component WifiW inherits Rectangle {
                     LinkRow {
                         icon: n.strength > 0.66 ? "wifi" : n.strength > 0.33 ? "wifi_2_bar" : "wifi_1_bar";
                         label: n.name;
-                        sub: n.connected ? "CONNECTED" : n.busy ? "CONNECTING…" : n.known ? "SAVED" : "";
+                        sub: n.busy ? (n.connected ? "DISCONNECTING…" : "CONNECTING…") : n.failed ? "FAILED" : n.connected ? "CONNECTED" : n.known ? "SAVED" : "";
                         trailing: n.secure && !n.known ? "lock" : "";
                         on: n.connected;
                         clicked => {

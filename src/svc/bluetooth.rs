@@ -16,6 +16,8 @@ thread_local! {
     static B: RefCell<Bt> = RefCell::new(Bt::default());
     static POLL: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static SCAN: RefCell<Option<std::process::Child>> = const { RefCell::new(None) };
+    static BUSY: RefCell<Option<(String, &'static str)>> = const { RefCell::new(None) }; // adresse, ce qu'on y fait
+    static FAILED: RefCell<Option<String>> = const { RefCell::new(None) }; // l'adresse du dernier échec, quelques secondes
 }
 
 fn read() -> Bt {
@@ -55,9 +57,19 @@ fn refresh() {
 }
 
 pub fn push() {
-    let b = B.with(|b| b.borrow().clone());
+    let mut b = B.with(|b| b.borrow().clone());
+    // Ce qu'on vient de demander s'écrit sur la ligne de l'appareil, le temps que ça se fasse.
+    let busy = BUSY.with(|x| x.borrow().clone());
+    let lost = FAILED.with(|f| f.borrow().clone());
+    for d in &mut b.devices {
+        if let Some((_, doing)) = busy.as_ref().filter(|x| x.0 == d.0) { d.1.sub = (*doing).into(); }
+        else if lost.as_deref() == Some(d.0.as_str()) { d.1.sub = "FAILED".into(); }
+    }
     let connected: Vec<&Dev> = b.devices.iter().map(|d| &d.1).filter(|d| d.connected).collect();
-    let sub = connected.first().map(|d| d.name.to_uppercase()).unwrap_or_else(|| "ON".into());
+    let sub = match &busy {
+        Some((_, doing)) if *doing != "DISCONNECTING…" => doing.to_string(),
+        _ => connected.first().map(|d| d.name.to_uppercase()).unwrap_or_else(|| "ON".into()),
+    };
     each(|u| {
         u.set_bt_present(b.present);
         u.set_bt_on(b.on);
@@ -103,8 +115,30 @@ pub fn wire(ui: &Ui) {
     });
     ui.on_bt_click(|i| {
         let Some((addr, d, paired)) = B.with(|b| b.borrow().devices.get(i as usize).cloned()) else { return };
-        let verb = if d.connected { "disconnect" } else if paired { "connect" } else { "pair" };
-        background(move || output(&["bluetoothctl", verb, &addr]), |_| refresh());
+        let (verb, doing) = if d.connected { ("disconnect", "DISCONNECTING…") } else if paired { ("connect", "CONNECTING…") } else { ("pair", "PAIRING…") };
+        BUSY.with(|b| *b.borrow_mut() = Some((addr.clone(), doing)));
+        FAILED.with(|f| *f.borrow_mut() = None);
+        push();
+        let at = addr.clone();
+        // --timeout : sans lui, bluetoothctl peut attendre sans fin un appareil qui ne répond pas. Et comme il
+        // sort sans erreur même quand rien ne s'est fait, on relit l'appareil pour savoir si ça a marché.
+        let want = if verb == "pair" { "Paired: yes" } else if verb == "connect" { "Connected: yes" } else { "Connected: no" };
+        background(move || {
+            output(&["bluetoothctl", "--timeout", "30", verb, &addr]);
+            output(&["bluetoothctl", "info", &addr]).is_some_and(|i| i.lines().any(|l| l.trim() == want))
+        }, move |ok| {
+            BUSY.with(|b| *b.borrow_mut() = None);
+            if !ok {
+                FAILED.with(|f| *f.borrow_mut() = Some(at.clone()));
+                slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
+                    if FAILED.with(|f| f.borrow().as_deref() == Some(at.as_str())) {
+                        FAILED.with(|f| *f.borrow_mut() = None);
+                        push();
+                    }
+                });
+            }
+            refresh();
+        });
     });
 }
 
