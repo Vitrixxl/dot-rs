@@ -113,6 +113,9 @@ export global Ui {
     in property <string> home-day-label; in property <[Event]> home-events;
     in property <[string]> recent-notes; // titres des dernières notes
     callback home-open(string);
+    // Le clavier : l'accueil ne le demande que si on clique dans un de ses champs (voir shell.rs, home_keys).
+    in property <bool> home-keys;
+    callback home-want-keys();
     callback home-day-shift(int);
     callback home-note-add(string);
     callback home-note-open(string);
@@ -208,6 +211,8 @@ component Tile inherits Rectangle {
     callback toggled();
     callback opened();
     height: 62px;
+    // Les tuiles d'une grille se partagent la largeur à parts égales, quel que soit leur texte.
+    min-width: 0; preferred-width: 0; horizontal-stretch: 1;
     border-radius: 31px;
     background: on ? Theme.fg : ta.has-hover ? Theme.card-hi : Theme.card;
     animate background { duration: Theme.med; }
@@ -1321,7 +1326,7 @@ component WifiW inherits Rectangle {
                             x: 14px; width: parent.width - 28px; vertical-alignment: center;
                             input-type: password;
                             font-family: Theme.mono; font-size: 13px; color: Theme.fg;
-                            init => { self.focus(); }
+                            init => { self.focus(); Ui.home-want-keys(); }
                             accepted => { Ui.wifi-psk(n.name, self.text); self.text = ""; root.asking = ""; }
                             Caps { visible: psk.text == ""; text: "PASSWORD · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
                         }
@@ -1490,6 +1495,8 @@ component NotesW inherits Rectangle {
                     Caps { visible: input.text == ""; text: "WRITE A NOTE · ENTER"; color: Theme.faint; height: parent.height; x: 0; }
                 }
             }
+            // Le premier clic demande le clavier ; ensuite le champ reçoit les siens.
+            if !Ui.home-keys: TouchArea { mouse-cursor: text; clicked => { Ui.home-want-keys(); input.focus(); } }
         }
         Rectangle { height: 6px; }
         if root.room > 0: HorizontalLayout { padding-left: 10px; Caps { text: "RECENT"; color: Theme.faint; } }

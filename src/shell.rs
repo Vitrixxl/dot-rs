@@ -157,6 +157,8 @@ pub fn outputs_changed(st: &mut State, qh: &QueueHandle<State>) {
             "power" => open("power", ""),
             app => { crate::apps::open(app); }
         });
+        let weak = home.as_weak();
+        hui.on_home_want_keys(move || if let Some(h) = weak.upgrade() { home_keys(&h, true) });
         crate::svc::wire(&hui);
         crate::svc::home::wire(&hui);
         crate::svc::home::wire_grid(&hui);
@@ -279,6 +281,16 @@ fn command(args: &[&str]) -> String {
     "ok".into()
 }
 
+/// Le clavier pour l'accueil, seulement quand on clique dans un de ses champs (note, mot de passe Wi-Fi). Le
+/// demander dès qu'il apparaît lui donnait le focus sur chaque bureau vide, et le reprenait au lanceur ouvert au
+/// même moment : Hyprland donne le focus au calque qui se met à le réclamer.
+fn home_keys(h: &crate::Home, on: bool) {
+    h.global::<Ui>().set_home_keys(on);
+    if let Some(a) = adapter(h.window()) {
+        a.set_keyboard(if on && std::env::var_os("DOT_NO_GRAB").is_none() { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None });
+    }
+}
+
 /// Montre ou cache l'accueil d'un écran.
 pub fn home(name: &str, shown: bool) {
     crate::wallpaper::home(name, shown);
@@ -291,10 +303,10 @@ pub fn home(name: &str, shown: bool) {
             }
             ui.set_home_shown(shown);
             if let Some(a) = adapter(h.window()) {
-                // Caché, il laisse passer la souris jusqu'au fond ; montré, on peut y écrire une note.
+                // Caché, il laisse passer la souris jusqu'au fond.
                 a.set_input(if shown { None } else { Some([0, 0, 0, 0]) });
-                a.set_keyboard(if shown { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::None });
             }
+            home_keys(&h, false);
             if shown {
                 crate::svc::home::refresh();
             } else {
