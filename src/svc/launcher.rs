@@ -24,6 +24,7 @@ thread_local! {
     static ENTRIES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static ICONS: RefCell<HashMap<String, Option<(slint::Image, slint::Image)>>> = RefCell::new(HashMap::new());
+    static QUERY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn dirs() -> Vec<PathBuf> {
@@ -99,12 +100,19 @@ fn score(e: &Entry, q: &str) -> u32 {
 }
 
 pub fn search(q: &str) {
-    if ENTRIES.with(|e| e.borrow().is_empty()) {
-        let q = q.to_string();
-        background(scan, move |es| {
+    QUERY.with(|c| *c.borrow_mut() = q.to_string());
+    // Requête vide = le lanceur s'ouvre : on relit les .desktop, une appli installée depuis apparaît.
+    if q.is_empty() || ENTRIES.with(|e| e.borrow().is_empty()) {
+        background(scan, |es| {
             ENTRIES.with(|e| *e.borrow_mut() = es);
-            search(&q);
+            list(&QUERY.with(|c| c.borrow().clone())); // ce qui est tapé maintenant, pas à l'ouverture
         });
+    }
+    list(q);
+}
+
+fn list(q: &str) {
+    if ENTRIES.with(|e| e.borrow().is_empty()) {
         return;
     }
     let q = q.trim().to_lowercase();
@@ -158,15 +166,14 @@ thread_local! {
 
 /// Le widget Apps de l'accueil : toutes les applis, les plus lancées d'abord, puis par nom.
 pub fn home_apps() {
-    if ENTRIES.with(|e| e.borrow().is_empty()) {
-        background(scan, |es| {
-            if !es.is_empty() {
-                ENTRIES.with(|e| *e.borrow_mut() = es);
-                home_apps();
-            }
-        });
-        return;
-    }
+    background(scan, |es| {
+        ENTRIES.with(|e| *e.borrow_mut() = es);
+        list_home();
+    });
+    list_home(); // tout de suite avec la liste connue, puis avec la relue
+}
+
+fn list_home() {
     let uses = with(|s| s.settings.launches.clone());
     let mut all = ENTRIES.with(|e| e.borrow().clone());
     all.sort_by_cached_key(|e| (std::cmp::Reverse(uses.get(&e.id).copied().unwrap_or(0)), e.name.to_lowercase()));
@@ -217,10 +224,12 @@ fn run(e: &Entry) {
 
 pub fn launch_id(id: &str) {
     let id = if id.ends_with(".desktop") { id.to_string() } else { format!("{id}.desktop") };
-    if ENTRIES.with(|e| e.borrow().is_empty()) {
-        ENTRIES.with(|e| *e.borrow_mut() = scan());
-    }
-    if let Some(e) = ENTRIES.with(|es| es.borrow().iter().find(|e| e.id == id).cloned()) {
+    let find = || ENTRIES.with(|es| es.borrow().iter().find(|e| e.id == id).cloned());
+    let e = find().or_else(|| {
+        ENTRIES.with(|e| *e.borrow_mut() = scan()); // pas connue : installée depuis le dernier relevé
+        find()
+    });
+    if let Some(e) = e {
         run(&e);
     }
 }
