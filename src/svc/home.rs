@@ -351,6 +351,14 @@ fn reset() {
     push_layout(true);
 }
 
+/// Le widget Applis montre `cols` × `rows` icônes entières ; on s'en souvient.
+fn apps_grid(cols: i32, rows: i32) {
+    let g = (cols.clamp(2, 16), rows.clamp(1, 10));
+    crate::shell::with(|s| s.settings.apps_grid = g);
+    crate::shell::save_settings();
+    each(|u| { u.set_home_apps_cols(g.0); u.set_home_apps_rows(g.1); });
+}
+
 /// Banc d'essai et scripts : `dot ipc call home place clock 0 0 2 1`, `home add apps`, `home remove apps`, `home reset`.
 pub fn command(args: &[&str]) -> bool {
     let index = |k: &str| KINDS.iter().position(|x| x.0 == k);
@@ -360,6 +368,7 @@ pub fn command(args: &[&str]) -> bool {
         ["add", k] => index(k).map(|i| toggle(i, true)).is_some(),
         ["remove", k] => index(k).map(|i| toggle(i, false)).is_some(),
         ["reset"] => { reset(); true }
+        ["apps", c, r] => { apps_grid(n(c), n(r)); true } // `home apps 9 4`
         ["edit", on] => { each(|u| u.set_home_edit(*on == "true")); true }
         _ => false,
     }
@@ -373,6 +382,9 @@ pub fn wire_grid(ui: &crate::Ui) {
     ui.on_home_toggle(|i, on| toggle(i as usize, on));
     ui.on_home_reset(reset);
     ui.on_home_launch(crate::svc::launcher::home_launch);
+    ui.on_home_apps_grid(apps_grid);
+    let g = crate::shell::with(|s| s.settings.apps_grid);
+    if g.0 > 0 { ui.set_home_apps_cols(g.0); ui.set_home_apps_rows(g.1); } // sinon ceux de l'interface, 9 × 4
 }
 
 #[cfg(test)]

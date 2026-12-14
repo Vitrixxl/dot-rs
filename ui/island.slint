@@ -132,6 +132,9 @@ export global Ui {
     in property <[App]> home-apps;
     in property <[float]> spectrum; // le son qui sort, par bande de fréquence (0 à 1)
     in-out property <bool> home-edit;
+    // Le widget Applis : tant de colonnes sur tant de rangées, réglées en édition.
+    in property <int> home-apps-cols: 9; in property <int> home-apps-rows: 4;
+    callback home-apps-grid(int, int);
     callback home-grid(int, int); // colonnes, rangées de cet écran
     pure callback home-fits(int, int, int, int, int) -> bool; // la carte i tient-elle en x, y, l, h ?
     callback home-place(int, int, int, int, int);
@@ -1556,38 +1559,80 @@ component SoundW inherits Rectangle {
 }
 
 // Les applis, les plus lancées d'abord : icônes grises, en couleur sous la souris.
+// Les applis : une grille de tant de colonnes sur tant de rangées, toujours entières. La molette avance d'une
+// rangée à la fois ; le nom de l'appli survolée s'affiche dans une bulle.
 component AppsW inherits Rectangle {
-    property <length> tile: 62px;
-    property <int> n: max(1, floor((self.width - 20px) / tile));
+    property <int> n: max(1, Ui.home-apps-cols);
+    property <int> rows: max(1, Ui.home-apps-rows);
+    property <int> last: max(0, ceil(Ui.home-apps.length / n) - rows); // la dernière rangée qu'on peut mettre en haut
+    property <int> top; // la rangée du haut
+    property <int> at: min(top, last);
+    property <length> wheel; // la molette, cumulée jusqu'à valoir une rangée
     property <int> hot: -1;
+    property <length> tw: view.width / n;
+    property <length> th: view.height / rows;
+    property <length> side: max(20px, min(54px, min(tw, th) - 6px)); // l'icône suit la place qu'on lui laisse
     VerticalLayout {
         padding: 10px; padding-top: 14px; spacing: 6px;
-        HorizontalLayout { padding-left: 8px; padding-right: 8px;
-            Caps { text: root.hot >= 0 && root.hot < Ui.home-apps.length ? Ui.home-apps[root.hot].name : "APPS"; color: root.hot >= 0 ? Theme.fg : Theme.dim; overflow: elide; }
-        }
-        flick := Flickable {
+        HorizontalLayout { padding-left: 8px; Caps { text: "APPS"; color: Theme.dim; } }
+        view := Rectangle {
             vertical-stretch: 1;
-            viewport-height: ceil(Ui.home-apps.length / root.n) * root.tile;
-            for a[i] in Ui.home-apps: Rectangle {
-                x: Math.mod(i, root.n) * (flick.width / root.n);
-                y: floor(i / root.n) * root.tile;
-                width: flick.width / root.n;
-                height: root.tile;
-                Rectangle {
-                    width: 54px; height: 54px; border-radius: 16px;
-                    background: ata.pressed ? #34343a : ata.has-hover ? #2c2c30 : transparent;
-                    animate background { duration: Theme.fast; }
-                    if a.has-icon: Image { width: 36px; height: 36px; source: ata.has-hover ? a.icon : a.gray; }
-                    if !a.has-icon: Icon { name: "apps"; size: 24px; color: Theme.dim; }
+            clip: true;
+            TouchArea {
+                scroll-event(e) => {
+                    root.wheel += e.delta-y;
+                    if (root.wheel <= -30px) { root.top = min(root.last, root.at + 1); root.wheel = 0; }
+                    if (root.wheel >= 30px) { root.top = max(0, root.at - 1); root.wheel = 0; }
+                    return accept;
                 }
-                ata := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { Ui.home-launch(i); }
-                    changed has-hover => { if (self.has-hover) { root.hot = i; } else if (root.hot == i) { root.hot = -1; } }
+                Rectangle {
+                    y: -root.at * root.th;
+                    animate y { duration: Theme.med; easing: cubic-bezier(0.05, 0.7, 0.1, 1); }
+                    height: ceil(Ui.home-apps.length / root.n) * root.th;
+                    for a[i] in Ui.home-apps: Rectangle {
+                        x: Math.mod(i, root.n) * root.tw;
+                        y: floor(i / root.n) * root.th;
+                        width: root.tw;
+                        height: root.th;
+                        Rectangle {
+                            width: root.side; height: root.side; border-radius: root.side * 0.3;
+                            background: ata.pressed ? #34343a : ata.has-hover ? #2c2c30 : transparent;
+                            animate background { duration: Theme.fast; }
+                            if a.has-icon: Image { width: root.side * 0.67; height: root.side * 0.67; source: ata.has-hover ? a.icon : a.gray; }
+                            if !a.has-icon: Icon { name: "apps"; size: root.side * 0.45; color: Theme.dim; }
+                        }
+                        ata := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Ui.home-launch(i); }
+                            changed has-hover => { if (self.has-hover) { root.hot = i; } else if (root.hot == i) { root.hot = -1; } }
+                        }
+                    }
                 }
             }
         }
     }
+    // La bulle : au-dessus de l'icône, ou dessous quand elle sortirait de la carte.
+    if root.hot >= 0 && root.hot < Ui.home-apps.length: Rectangle {
+        property <length> above: view.y + (floor(root.hot / root.n) - root.at) * root.th + (root.th - root.side) / 2 - self.height - 4px;
+        x: clamp(view.x + (Math.mod(root.hot, root.n) + 0.5) * root.tw - self.width / 2, 6px, root.width - self.width - 6px);
+        y: self.above < 4px ? self.above + self.height + root.side + 8px : self.above;
+        width: tip.preferred-width + 20px;
+        height: 26px;
+        border-radius: 13px;
+        background: Theme.fg;
+        tip := Text { text: Ui.home-apps[root.hot].name; color: Theme.bg; font-family: Theme.sans; font-size: 12px; font-weight: 500; }
+    }
+}
+
+// Un petit bouton rond des réglages d'une carte, en édition.
+component Step inherits Rectangle {
+    in property <string> glyph;
+    callback clicked();
+    width: 22px; height: 22px; border-radius: 11px;
+    background: sta.has-hover ? Theme.fg : transparent;
+    animate background { duration: Theme.fast; }
+    Icon { name: root.glyph; size: 14px; color: sta.has-hover ? Theme.bg : Theme.fg; }
+    sta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // L'accueil : une grille sur tout l'écran. Chaque carte naît d'un point du fond, qui grossit et
@@ -1768,6 +1813,20 @@ export component Home inherits Window {
                 animate background { duration: Theme.fast; }
                 Icon { name: "close"; size: 15px; color: Theme.fg; }
                 xta := TouchArea { mouse-cursor: pointer; clicked => { Ui.home-toggle(i, false); } }
+            }
+            // Les applis : colonnes × rangées.
+            if root.edit && it.kind == "apps": Rectangle {
+                x: 8px; y: 8px; width: steps.preferred-width; height: 26px; border-radius: 13px; background: #2c2c30;
+                steps := HorizontalLayout {
+                    padding-left: 2px; padding-right: 2px; spacing: 2px; alignment: center;
+                    VerticalLayout { alignment: center; Step { glyph: "remove"; clicked => { Ui.home-apps-grid(Ui.home-apps-cols - 1, Ui.home-apps-rows); } } }
+                    VerticalLayout { alignment: center; Caps { text: Ui.home-apps-cols; color: Theme.fg; width: 16px; horizontal-alignment: center; } }
+                    VerticalLayout { alignment: center; Step { glyph: "add"; clicked => { Ui.home-apps-grid(Ui.home-apps-cols + 1, Ui.home-apps-rows); } } }
+                    VerticalLayout { alignment: center; Caps { text: "×"; color: Theme.dim; width: 14px; horizontal-alignment: center; } }
+                    VerticalLayout { alignment: center; Step { glyph: "remove"; clicked => { Ui.home-apps-grid(Ui.home-apps-cols, Ui.home-apps-rows - 1); } } }
+                    VerticalLayout { alignment: center; Caps { text: Ui.home-apps-rows; color: Theme.fg; width: 16px; horizontal-alignment: center; } }
+                    VerticalLayout { alignment: center; Step { glyph: "add"; clicked => { Ui.home-apps-grid(Ui.home-apps-cols, Ui.home-apps-rows + 1); } } }
+                }
             }
         }
     }

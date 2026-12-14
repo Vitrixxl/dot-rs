@@ -36,6 +36,7 @@ pub struct Settings {
     pub dnd: bool,
     pub night_light: bool,
     pub launches: std::collections::HashMap<String, u32>,
+    pub apps_grid: (i32, i32), // colonnes et rangées du widget Applis ; (0, 0) : pas encore choisi
 }
 
 thread_local! {
