@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Agenda
+Comment=Your phone's calendar, read-only
+Keywords=agenda;calendar;events;
+Icon=x-office-calendar
+Exec=dotsh ipc call island agenda

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse and search your files
+Keywords=files;folder;explorer;thunar;search;
+Icon=system-file-manager
+Exec=dotsh ipc call island files

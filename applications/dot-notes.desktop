@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+Comment=Your Markdown notes, shared with the phone
+Keywords=notes;markdown;vim;
+Icon=accessories-text-editor
+Exec=dotsh ipc call island notes

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Monitor
+Comment=CPU, GPU, memory and processes
+Keywords=btop;task manager;cpu;gpu;ram;kill;process;
+Exec=dotsh ipc call island monitor
+Icon=utilities-system-monitor
+Categories=System;Monitor;

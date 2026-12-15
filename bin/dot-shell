@@ -1,0 +1,12 @@
+#!/bin/sh
+# Lance le shell Dot et le relance s'il s'arrête.
+# Un seul superviseur par session : le verrou empêche les doublons.
+# Les applis lancées par le shell ne gardent pas le verrou (fd 9 fermé pour lui).
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/dot-shell.run"
+flock -n 9 || exit 0
+PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$HOME/.local/state/dot"
+while :; do
+    RUST_BACKTRACE=1 dotsh >"$HOME/.local/state/dot/dotsh.log" 2>&1 9>&- # le journal de la dernière session
+    sleep 1
+done

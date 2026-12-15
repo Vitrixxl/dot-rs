@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Packages
+Comment=Update, install and remove software
+Keywords=yay;pacman;aur;update;install;software;
+Icon=system-software-update
+Exec=dotsh ipc call island packages
