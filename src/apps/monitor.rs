@@ -5,8 +5,10 @@ mod probe;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -16,7 +18,9 @@ use probe::{Proc, Snap, Text};
 
 const SORTS: [&str; 7] = ["pid", "name", "user", "threads", "mem", "gpu", "cpu"];
 const VITAL: [&str; 10] = ["Hyprland", "start-hyprland", "quickshell", "qs", "systemd", "dbus-broker", "dbus-broker-launch", "dbus-daemon", "greetd", "uwsm"];
-const HINT: &str = "↑↓ select   ←→ sort   / find   T quit   K kill   P pause   E tree   A apps";
+const HINT: &str = "↑↓ select   ←→ sort   / find   T quit   K kill   P pause   E tree   A apps   +− interval";
+/// Le temps entre deux relevés, au choix (ms).
+const EVERY: [u64; 6] = [250, 500, 1000, 2000, 5000, 10000];
 
 type Hist = HashMap<String, VecDeque<f32>>;
 
@@ -48,9 +52,23 @@ fn later(f: impl FnOnce(&Ctx) + Send + 'static) {
     });
 }
 
+fn state_path() -> PathBuf {
+    let base = std::env::var("XDG_STATE_HOME").map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/state"));
+    base.join("dot/monitor.json")
+}
+
+/// L'intervalle gardé de la dernière fois, une seconde sinon.
+fn load_every() -> u64 {
+    let v: serde_json::Value = std::fs::read(state_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    v["every"].as_u64().filter(|e| EVERY.contains(e)).unwrap_or(1000)
+}
+
 pub fn open() -> MonitorWindow {
     let ui = super::toplevel("monitor", (820, 560), || MonitorWindow::new().unwrap());
     let (tx, rx) = mpsc::channel::<(&'static str, Vec<(i32, u64)>)>();
+    let every = Arc::new(AtomicU64::new(load_every()));
+    ui.set_every(every.load(Relaxed) as f32 / 1000.0);
     let state = State {
         snap: None,
         view: "list",
@@ -66,6 +84,7 @@ pub fn open() -> MonitorWindow {
         still: Instant::now(),
         hovered: false,
         tx,
+        every: every.clone(),
         model: Rc::new(VecModel::default()),
         cores: (Rc::new(VecModel::default()), Rc::new(VecModel::default())),
     };
@@ -93,12 +112,14 @@ pub fn open() -> MonitorWindow {
             later(move |c| c.got(snap));
             // Tout de suite ce qui ne demande qu'un relevé, les débits au suivant.
             let every = match n {
-                1 => 0.15,
-                2 => 0.5,
-                _ => 1.0,
+                1 => 150,
+                2 => every.load(Relaxed).min(500),
+                _ => every.load(Relaxed),
             };
-            let wait = Duration::from_secs_f64(every).saturating_sub(t.elapsed()).max(Duration::from_millis(100));
+            let wait = Duration::from_millis(every).saturating_sub(t.elapsed()).max(Duration::from_millis(100));
             match rx.recv_timeout(wait) {
+                // L'intervalle vient de changer : un relevé, pas trop près du dernier (les débits sauteraient).
+                Ok((_, targets)) if targets.is_empty() => std::thread::sleep(Duration::from_millis(250).saturating_sub(t.elapsed())),
                 Ok((sig, targets)) => {
                     let done = probe::kill(sig, &targets);
                     later(move |c| c.run(|s, ui| s.done(done, ui)));
@@ -164,6 +185,8 @@ pub fn open() -> MonitorWindow {
             s.show(ui)
         })
     });
+    let c = ctx.clone();
+    ui.on_pace(move |n| c.run(|s, ui| s.pace(n, ui)));
     let c = ctx.clone();
     ui.on_hover(move |on| {
         c.run(|s, _| {
@@ -276,7 +299,9 @@ struct State {
     /// Jusqu'à quand l'ordre ne bouge pas.
     still: Instant,
     hovered: bool,
+    /// Un signal et ses cibles ; sans cible, réveille seulement le relevé.
     tx: mpsc::Sender<(&'static str, Vec<(i32, u64)>)>,
+    every: Arc<AtomicU64>,
     model: Rc<VecModel<MonRow>>,
     cores: (Rc<VecModel<MonCore>>, Rc<VecModel<MonCore>>),
 }
@@ -554,6 +579,20 @@ impl State {
         self.again(ui)
     }
 
+    /// Des relevés plus espacés (1) ou plus serrés (-1).
+    fn pace(&mut self, n: i32, ui: &MonitorWindow) {
+        let i = EVERY.iter().position(|e| *e == self.every.load(Relaxed)).unwrap_or(2) as i32;
+        let ms = EVERY[(i + n).clamp(0, EVERY.len() as i32 - 1) as usize];
+        if self.every.swap(ms, Relaxed) == ms {
+            return;
+        }
+        ui.set_every(ms as f32 / 1000.0);
+        let _ = self.tx.send(("", Vec::new()));
+        let p = state_path();
+        let _ = std::fs::create_dir_all(p.parent().unwrap());
+        let _ = std::fs::write(p, serde_json::json!({ "every": ms }).to_string());
+    }
+
     // ── Arrêter ─────────────────────────────────────────────────────────────
     fn propose(&mut self, sig: &'static str, row: Option<Row>, ui: &MonitorWindow) {
         let Some(row) = row else { return };
@@ -673,6 +712,8 @@ impl State {
             self.set_view(if self.view == "tree" { "list" } else { "tree" }, ui);
         } else if t == "a" {
             self.set_view(if self.view == "apps" { "list" } else { "apps" }, ui);
+        } else if t == "+" || t == "-" {
+            self.pace(if t == "+" { 1 } else { -1 }, ui);
         } else if t == "r" {
             self.sort_by(self.sort, ui);
         } else if t == "q" {

@@ -42,6 +42,7 @@ export global Files {
     callback up();
     callback refresh();
     callback click(int, bool, bool);
+    callback released();
     callback activate(int);
     // Une touche de la liste : 0 pas pour moi, 1 faite, 2 à écrire dans la recherche.
     callback key(string, bool, bool, bool, int, int) -> int;
@@ -185,8 +186,8 @@ component Entry inherits Rectangle {
     callback menu-at(length, length);
     border-radius: blocks ? 18px : 12px;
     background: file.picked ? Theme.card-hi : ta.has-hover || drop.has-drag ? Theme.card : transparent;
-    border-width: at-cursor && !file.picked ? 1px : 0;
-    border-color: Theme.line;
+    border-width: drop.has-drag || (at-cursor && !file.picked) ? 1px : 0;
+    border-color: drop.has-drag ? Theme.fg : Theme.line;
     opacity: file.cut ? 0.45 : 1;
 
     if root.blocks: Rectangle {
@@ -280,6 +281,7 @@ component Entry inherits Rectangle {
                         root.mouse-nav(e);
                     }
                 }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { Files.released(); }
             }
             double-clicked => { Files.activate(root.index); }
         }
@@ -350,6 +352,19 @@ export component FilesWindow inherits Window {
             list.content-y = -(top + cell-h - list.height);
         }
     }
+    // Un glisser au bord de la liste la fait défiler, plus vite vers le bord. Dit si elle a bougé.
+    public function drag-scroll(x: length, y: length) -> bool {
+        let top = y - list.absolute-position.y;
+        let bottom = list.height - top;
+        if x < list.absolute-position.x || top < -12px || bottom < -12px { return false; }
+        let was = list.content-y;
+        if top < 48px {
+            list.content-y = min(0px, was + (52px - max(top, 0px)) / 4);
+        } else if bottom < 48px {
+            list.content-y = min(0px, max(list.height - list.content-height, was - (52px - max(bottom, 0px)) / 4));
+        }
+        return list.content-y != was;
+    }
     function edit-path() {
         editing-path = true;
         path-edit.text = Files.dir;
@@ -377,6 +392,7 @@ export component FilesWindow inherits Window {
                 if e.text == "g" { Files.toggle-grid(); return accept; }
                 if e.text == "n" && e.modifiers.shift { Files.mkdir(); return accept; }
                 if e.text == "t" { Files.terminal(); return accept; }
+                if e.text == "e" { Files.menu-run("extract"); return accept; }
             }
             if e.modifiers.alt && !e.modifiers.control {
                 if e.text == Key.LeftArrow { Files.go-back(); return accept; }
@@ -478,6 +494,8 @@ export component FilesWindow inherits Window {
                                             width: ct.preferred-width + 16px;
                                             border-radius: 14px;
                                             background: cta.has-hover ? Theme.card-hi : transparent;
+                                            border-width: cdrop.has-drag ? 1px : 0;
+                                            border-color: Theme.fg;
                                             ct := Text {
                                                 text: c.name;
                                                 font-family: Theme.sans;
@@ -486,6 +504,13 @@ export component FilesWindow inherits Window {
                                                 color: i == Files.crumbs.length - 1 ? Theme.fg : Theme.dim;
                                             }
                                             cta := TouchArea { clicked => { Files.go(c.path); } }
+                                            cdrop := DropArea {
+                                                can-drop(e) => { return DragAction.move; }
+                                                dropped(e) => {
+                                                    Files.dropped(c.path, e.data);
+                                                    return DragAction.move;
+                                                }
+                                            }
                                         }
                                     }
                                 }

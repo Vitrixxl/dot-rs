@@ -8,6 +8,7 @@
   rename <chemin> <nom>       le nouveau chemin
   mkdir <dossier>             un « New folder » libre, son chemin
   paste copy|move <dest> <chemin>…  copiés ou déplacés, sans rien écraser
+  extract <archive>…          chacune à côté d'elle, sans rien écraser
   test                        vérifie tout ça dans un dossier jetable
 """
 import json, mimetypes, os, shutil, subprocess, sys
@@ -64,6 +65,51 @@ def free(dest, name):
         n += 1
         p = dest / f"{stem} ({n}){ext}"
     return p
+
+
+# Un fichier compressé seul (a.txt.gz) n'est pas une archive : bsdtar n'en veut pas.
+SINGLE = {".gz": "gzip", ".bz2": "bzip2", ".xz": "xz", ".zst": "zstd"}
+
+
+def extract(src):
+    """Le chemin de ce qui est sorti : l'unique élément de l'archive, sinon un dossier à son nom."""
+    import tempfile
+    stem, ext = src.stem, src.suffix.lower()
+    if stem.lower().endswith(".tar"):
+        stem, ext = stem[:-4], ".tar"
+    # À part, puis déplacé d'un coup : pas de dossier à moitié plein si ça rate.
+    tmp = Path(tempfile.mkdtemp(prefix=".extract-", dir=src.parent))
+    # Sans terminal ni entrée : une archive à mot de passe échoue au lieu d'attendre.
+    opts = {"stdin": subprocess.DEVNULL, "stderr": subprocess.PIPE, "start_new_session": True,
+            "env": {**os.environ, "LC_ALL": "C.UTF-8"}}
+    try:
+        if ext in SINGLE:
+            with open(tmp / stem, "wb") as f:
+                r = subprocess.run([SINGLE[ext], "-dc", "--", str(src)], stdout=f, **opts)
+        else:
+            r = subprocess.run(["bsdtar", "-xf", str(src), "-C", str(tmp)], stdout=subprocess.DEVNULL, **opts)
+        if r.returncode:
+            msg = r.stderr.decode(errors="replace").strip()
+            if "passphrase" in msg.lower() or "encrypt" in msg.lower():
+                raise OSError("it needs a password")
+            lines = [x for x in msg.splitlines() if "Error exit delayed" not in x]
+            raise OSError(lines[-1].removeprefix("bsdtar: ") if lines else "unreadable archive")
+        inside = list(tmp.iterdir())
+        if not inside:
+            raise OSError("it is empty")
+        one = inside[0] if len(inside) == 1 else None
+        if one:
+            to = free(src.parent, one.name)
+            if one.is_dir() and not one.is_symlink():
+                one.chmod(one.stat().st_mode | 0o700)  # en lecture seule, il ne se déplacerait pas
+            one.rename(to)
+        else:
+            to = free(src.parent, stem)
+            tmp.rename(to)
+            to.chmod(0o755)  # mkdtemp le ferme aux autres
+        return to
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def user_dirs():
@@ -155,6 +201,14 @@ def main(cmd, *a):
                 shutil.copy2(src, to, follow_symlinks=False)
             out.append(str(to))
         return {"error": "", "paths": out}
+    if cmd == "extract":
+        out, errors = [], []
+        for src in map(Path, a):
+            try:
+                out.append(str(extract(src)))
+            except OSError as e:
+                errors.append(f"{src.name}: {e.strerror or e}")
+        return {"error": " · ".join(errors), "paths": out}
     raise SystemExit(f"unknown command: {cmd}")
 
 
@@ -176,6 +230,21 @@ def test():
     assert main("search", "zzzz-nothing-zzzz", str(t)) == []
     e = entry(t / "c.txt")
     assert (e["icon"], e["image"], e["dir"]) == ("description", False, False), e
+    z = t / "z"
+    z.mkdir()
+    (z / "é.txt").write_text("1"); (z / "two.txt").write_text("2")
+    subprocess.run(["bsdtar", "-caf", str(t / "many.zip"), "-C", str(z), "é.txt", "two.txt"], check=True)
+    subprocess.run(["bsdtar", "-caf", str(t / "one.tar.gz"), "-C", str(t), "z"], check=True)
+    subprocess.run(["bsdtar", "-caf", str(t / "lock.zip"), "--options", "zip:encryption", "--passphrase", "p", "-C", str(z), "two.txt"], check=True)
+    subprocess.run(["gzip", "-k", str(t / "c.txt")], check=True)
+    (t / "bad.zip").write_text("nope")
+    r = main("extract", str(t / "many.zip"), str(t / "one.tar.gz"), str(t / "c.txt.gz"))
+    assert r == {"error": "", "paths": [str(t / "many"), str(t / "z (2)"), str(t / "c (2).txt")]}, r
+    assert sorted(os.listdir(t / "many")) == ["two.txt", "é.txt"] and (t / "c (2).txt").read_text() == "x"
+    assert main("extract", str(t / "many.zip"))["paths"] == [str(t / "many (2)")]
+    r = main("extract", str(t / "bad.zip"), str(t / "lock.zip"))
+    assert "bad.zip" in r["error"] and "password" in r["error"] and r["paths"] == [], r
+    assert not [n for n in os.listdir(t) if n.startswith(".extract-")]
     shutil.rmtree(t)
     print("ok")
 

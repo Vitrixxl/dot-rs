@@ -125,6 +125,35 @@ component Btn inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// Le temps entre deux relevés : − plus souvent, + moins souvent.
+component Pace inherits Rectangle {
+    in property <float> every;
+    callback step(int);
+    height: 34px;
+    border-radius: 17px;
+    border-width: 1px;
+    border-color: Theme.faint;
+    HorizontalLayout {
+        padding-left: 4px; padding-right: 4px;
+        less := TouchArea {
+            width: 28px; mouse-cursor: pointer;
+            clicked => { root.step(-1); }
+            Icon { name: "remove"; size: 16px; color: root.every <= 0.25 ? Theme.faint : less.has-hover ? Theme.fg : Theme.dim; }
+        }
+        Text {
+            width: 84px;
+            text: "Every " + root.every + " s";
+            horizontal-alignment: center; vertical-alignment: center;
+            font-family: Theme.sans; font-size: 13px; color: Theme.fg;
+        }
+        more := TouchArea {
+            width: 28px; mouse-cursor: pointer;
+            clicked => { root.step(1); }
+            Icon { name: "add"; size: 16px; color: root.every >= 10 ? Theme.faint : more.has-hover ? Theme.fg : Theme.dim; }
+        }
+    }
+}
+
 component CoreRow inherits HorizontalLayout {
     in property <MonCore> c;
     spacing: 10px;
@@ -189,6 +218,7 @@ export component MonitorWindow inherits Window {
     preferred-width: 1280px; preferred-height: 900px;
 
     in property <bool> loaded;
+    in property <float> every: 1; // secondes entre deux relevés
     // Processeur
     in property <float> cpu;
     in property <string> model;
@@ -245,6 +275,7 @@ export component MonitorWindow inherits Window {
     callback pick(int);
     callback stop(int);
     callback act(string);
+    callback pace(int);
     callback hover(bool);
     callback wheel(float);
 
@@ -297,7 +328,7 @@ export component MonitorWindow inherits Window {
                         Caps { x: 0; y: 0; text: root.model; }
                         DotChart { x: 0; y: 24px; width: parent.width; height: parent.height - 24px; series: "cpu"; pitch: 9px; }
                     }
-                    // Chaque cœur : sa dernière minute en points, plus clair = plus occupé.
+                    // Chaque cœur : ses derniers relevés en points, plus clair = plus occupé.
                     HorizontalLayout {
                         width: root.width * 0.42; spacing: 28px;
                         VerticalLayout { for c in root.cores-a: CoreRow { c: c; } }
@@ -354,7 +385,8 @@ export component MonitorWindow inherits Window {
                                 }
                             }
                             Rectangle { horizontal-stretch: 1; }
-                            HorizontalLayout { padding-right: 8px; Caps { text: root.count; } }
+                            if root.width >= 820px: HorizontalLayout { padding-right: 8px; Caps { text: root.count; } }
+                            Pace { every: root.every; step(n) => { root.pace(n); root.focus-keys(); } }
                             Btn { text: "List"; on: root.view == "list"; clicked => { root.set-view("list"); } }
                             Btn { text: "Tree"; on: root.view == "tree"; clicked => { root.set-view("tree"); } }
                             Btn { text: "Apps"; on: root.view == "apps"; clicked => { root.set-view("apps"); } }

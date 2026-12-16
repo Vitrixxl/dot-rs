@@ -53,6 +53,13 @@ struct St {
     view: (usize, usize),
     look: slint::Timer,
     hush: slint::Timer,
+    /// Une case déjà choisie vient d'être pressée : le choix ne se réduit à elle qu'au relâchement,
+    /// pour pouvoir glisser le tout.
+    settle: Option<usize>,
+    /// Fait défiler la liste quand un glisser en touche le bord.
+    edge: slint::Timer,
+    /// L'archive en train de sortir, dite dans le pied.
+    extracting: String,
 }
 
 thread_local! {
@@ -107,6 +114,7 @@ fn wire(f: &Files) {
     f.on_up(|| { with(up); });
     f.on_refresh(|| { with(|s, _| refresh(s)); });
     f.on_click(|i, ctrl, shift| { with(|s, ui| click(s, ui, i, ctrl, shift)); });
+    f.on_released(|| { with(|s, ui| if let Some(i) = s.settle { click(s, ui, i as i32, false, false) }); });
     f.on_activate(|i| { with(|s, ui| if let Some(r) = rows(s).get(i as usize).cloned() { open_entry(s, ui, &r) }); });
     f.on_key(|t, ctrl, shift, alt, cols, page| { with(|s, ui| key(s, ui, &t, ctrl, shift, alt, cols.max(1), page.max(1))).unwrap_or(0) });
     f.on_view(|first, n| {
@@ -160,6 +168,10 @@ fn wire(f: &Files) {
         // Une case choisie qu'on glisse emporte tout le choix.
         let paths = with(|s, _| if s.sel.contains(path.as_str()) { picked(s).iter().map(|e| e.path.clone()).collect() } else { vec![path.to_string()] });
         crate::drag::start(paths.unwrap_or_default());
+        with(|s, _| {
+            s.settle = None;
+            s.edge.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), edge);
+        });
     });
     f.on_dropped(|dest, data| {
         let Ok(dragged) = data.file_paths() else { return };
@@ -174,6 +186,19 @@ fn wire(f: &Files) {
             put(s, "move", paths, Some(dest));
         });
     });
+}
+
+/// La molette se tait pendant un glisser : près du haut ou du bas de la liste, elle défile seule.
+fn edge() {
+    let Some(ui) = ST.with(|s| s.borrow().ui.upgrade()) else { return };
+    let Some((x, y)) = crate::drag::at() else {
+        with(|s, _| s.edge.stop());
+        return;
+    };
+    if ui.invoke_drag_scroll(x, y) {
+        // La liste a bougé sous une souris immobile : Slint doit revoir quel dossier est dessous.
+        ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+    }
 }
 
 // ── Disque ──────────────────────────────────────────────────────────────────
@@ -695,9 +720,41 @@ fn put(s: &mut St, mode: &str, paths: Vec<String>, dest: Option<String>) {
             let last = v["paths"].as_array().and_then(|a| a.last()).and_then(|x| x.as_str()).map(String::from);
             match last {
                 Some(p) if !in_search(s) => load(s, Some(p)),
-                Some(_) => {}
-                None => refresh(s),
+                _ => refresh(s),
             }
+        });
+    });
+}
+
+fn is_archive(e: &Entry) -> bool {
+    !e.dir && e.icon == "folder_zip"
+}
+
+/// Les archives choisies sortent à côté d'elles.
+fn extract(s: &mut St, ui: &FilesWindow) {
+    let ps: Vec<String> = targets(s).iter().filter(|e| is_archive(e)).map(|e| e.path.clone()).collect();
+    if ps.is_empty() || !s.extracting.is_empty() {
+        return;
+    }
+    s.extracting = if ps.len() == 1 { ps[0].rsplit('/').next().unwrap_or("").into() } else { format!("{} archives", ps.len()) };
+    status(s, ui);
+    let (dir, query) = (s.dir.clone(), s.query.clone());
+    py([vec!["extract".into()], ps].concat(), move |v| {
+        with(|s, ui| {
+            s.extracting.clear();
+            // Le résultat, sélectionné ; sauf si l'on est parti voir ailleurs entre-temps.
+            let last = v["paths"].as_array().and_then(|a| a.last()).and_then(|x| x.as_str()).map(String::from);
+            match last {
+                Some(p) if s.dir == dir && s.query == query => {
+                    if in_search(s) || parent(&p) != s.dir {
+                        go(s, ui, &parent(&p), false, Some(p));
+                    } else {
+                        load(s, Some(p));
+                    }
+                }
+                _ => refresh(s),
+            }
+            say(s, ui, if v.is_null() { "Extraction failed" } else { js(&v, "error") });
         });
     });
 }
@@ -760,7 +817,10 @@ fn click(s: &mut St, ui: &FilesWindow, i: i32, ctrl: bool, shift: bool) {
     }
     let i = i as usize;
     let Some(p) = rows(s).get(i).map(|e| e.path.clone()) else { return };
-    if ctrl {
+    let again = s.settle.take() == Some(i);
+    if !ctrl && !shift && !again && s.sel.len() > 1 && s.sel.contains(&p) {
+        s.settle = Some(i);
+    } else if ctrl {
         if !s.sel.remove(&p) {
             s.sel.insert(p);
         }
@@ -1011,6 +1071,8 @@ fn status(s: &St, ui: &FilesWindow) {
     let err = !s.error.is_empty() && !s.items.is_empty();
     let text = if err {
         s.error.clone()
+    } else if !s.extracting.is_empty() {
+        format!("Extracting {}…", s.extracting)
     } else if p.len() > 1 {
         format!("{} selected · {}", p.len(), size(p.iter().map(|e| e.size).sum()))
     } else {
@@ -1080,6 +1142,9 @@ fn open_menu(s: &mut St, ui: &FilesWindow, i: i32) {
         if in_search(s) {
             v.push(a("reveal", "Show in folder", "folder_open", ""));
         }
+        if targets(s).iter().all(is_archive) {
+            v.push(a("extract", "Extract", "unarchive", "Ctrl+E"));
+        }
         v.push(a("copy", "Copy", "content_copy", "Ctrl+C"));
         v.push(a("cut", "Cut", "content_cut", "Ctrl+X"));
         v.push(a("path", "Copy path", "link", ""));
@@ -1107,6 +1172,7 @@ fn menu_run(s: &mut St, ui: &FilesWindow, id: &str) {
     match id {
         "open" => { if let Some(r) = row { open_entry(s, ui, &r) } }
         "reveal" => { if let Some(r) = row { reveal(s, ui, &r) } }
+        "extract" => extract(s, ui),
         "copy" => copy(s, ui, false),
         "cut" => copy(s, ui, true),
         "path" => pipe(&["wl-copy"], targets(s).iter().map(|e| e.path.as_str()).collect::<Vec<_>>().join("\n")),

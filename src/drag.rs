@@ -2,7 +2,7 @@
 //! Slint garde son glisser interne (vers les dossiers de la fenêtre) ; on lance en même temps un vrai
 //! glisser Wayland. Tant qu'il survole notre fenêtre, ses événements sont rendus à Slint comme des
 //! mouvements de souris ; lâché ailleurs, l'autre appli lit la liste des fichiers.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -18,14 +18,21 @@ use crate::wl::{NoEvents, State};
 
 thread_local! {
     static WANTED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// Où en est le glisser dans sa fenêtre (hors d'elle : très loin) ; rien s'il n'y en a pas.
+    static AT: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
 }
 
 /// Demande à glisser ces fichiers (chemins) : pris en compte au prochain tour de la boucle.
 pub fn start(paths: Vec<String>) {
     if !paths.is_empty() {
         WANTED.with(|w| *w.borrow_mut() = Some(paths));
+        AT.set(Some((-10_000.0, -10_000.0)));
         crate::platform::wake();
     }
+}
+
+pub fn at() -> Option<(f32, f32)> {
+    AT.get()
 }
 
 /// Un glisser en cours.
@@ -129,7 +136,7 @@ impl State {
     /// À chaque tour de boucle : lance le glisser demandé, s'il y en a un.
     pub fn poll_drag(&mut self, qh: &QueueHandle<State>) {
         let Some(paths) = WANTED.with(|w| w.borrow_mut().take()) else { return };
-        let (Some(manager), Some(seat), Some(origin)) = (self.data_manager.clone(), self.seat_obj.clone(), self.pointer_on.clone()) else { return };
+        let (Some(manager), Some(seat), Some(origin)) = (self.data_manager.clone(), self.seat_obj.clone(), self.pointer_on.clone()) else { return AT.set(None) };
         if self.drag.is_some() {
             return;
         }
@@ -184,6 +191,7 @@ impl State {
     /// Notre glisser bouge au-dessus de sa fenêtre : pour Slint, c'est la souris.
     fn drag_moved(&mut self, x: f32, y: f32) {
         let Some(origin) = self.drag.as_mut().map(|d| { d.at = (x, y); d.origin.clone() }) else { return };
+        AT.set(Some((x, y)));
         self.pointer_event(&origin, WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) });
     }
 
@@ -196,6 +204,7 @@ impl State {
     /// Fini (lâché quelque part, ou annulé) : Slint oublie son glisser interne.
     pub(crate) fn end_drag(&mut self) {
         if let Some(d) = self.drag.take() {
+            AT.set(None);
             d.source.destroy();
             if let Some(o) = d.offer {
                 o.destroy();
