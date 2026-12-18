@@ -32,6 +32,21 @@ dotsh ipc call shot take region true
 
 The greeter's keyboard is French: change `XKB_DEFAULT_LAYOUT` in `greeter/install.sh`.
 
+## Overview plugin
+
+`hypr/` holds the workspace overview as a Hyprland plugin: every workspace of the screen, live, in a grid.
+Click a workspace to go there, a window to focus it, middle-click to close it; `Esc` leaves, `1`–`9` pick.
+Start it with Hyprland and bind it (the `dotsh` overview stays as a fallback when the plugin isn't loaded):
+
+```lua
+hl.on("hyprland.start", function() hl.exec_cmd("~/.local/src/dot-rs/hypr/load.sh") end)
+hl.bind("SUPER + Tab", function() hl.plugin.dot.overview("toggle") end)   -- or "open", "close"
+```
+
+`load.sh` builds it the first time and after each Hyprland update (it needs `base-devel`), since a plugin only loads
+in the version it was built for. It is written for Hyprland 0.57, after hyprexpo
+([hyprland-plugins](https://github.com/hyprwm/hyprland-plugins), BSD-3-Clause, © Hypr Development: [licence](hypr/LICENSE-hyprexpo)).
+
 ## Fonts
 
 `DotoRound.ttf` is made from [Doto](https://fonts.google.com/specimen/Doto), under the [OFL](ui/fonts/OFL.txt).
