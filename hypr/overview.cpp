@@ -10,6 +10,7 @@
 #define WLR_USE_UNSTABLE
 
 #include <algorithm>
+#include <dlfcn.h>
 #include <linux/input-event-codes.h>
 #include <chrono>
 #include <cmath>
@@ -528,7 +529,7 @@ static int luaOverview(lua_State* L) {
 }
 
 static struct {
-    CHyprSignalListener pre, move, button, axis, key, monitorGone;
+    CHyprSignalListener checks, pre, move, button, axis, key, monitorGone;
     wl_event_source*    tick = nullptr;
 } g_hooks;
 
@@ -548,16 +549,21 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         throw std::runtime_error("[dot] version mismatch");
     }
 
-    for (const auto& fn : HyprlandAPI::findFunctionsByName(PHANDLE, "renderWorkspace"))
-        if (fn.demangled.contains("CBox") && fn.demangled.contains("IHyprRenderer")) {
-            g_renderHook = HyprlandAPI::createFunctionHook(PHANDLE, fn.address, (void*)hkRenderWorkspace);
-            break;
-        }
+    // Pas findFunctionsByName : elle relit le binaire sur le disque, qui n'est plus là si Hyprland a été mis
+    // à jour depuis le début de la session. C'est IHyprRenderer::renderWorkspace(…, const CBox&).
+    if (void* fn = dlsym(RTLD_DEFAULT, "_ZN6Render13IHyprRenderer15renderWorkspaceERNS_14CRenderContextEN9Hyprutils6Memory14CSharedPointerIN7Monitor8CMonitorEEENS5_IN9Workspace12CHLWorkspaceEEERKNSt6chrono10time_pointINSC_3_V212steady_clockENSC_8durationIlSt5ratioILl1ELl1000000000EEEEEERKNS3_4Math4CBoxE"))
+        g_renderHook = HyprlandAPI::createFunctionHook(PHANDLE, fn, (void*)hkRenderWorkspace);
     if (!g_renderHook || !g_renderHook->hook()) {
         HyprlandAPI::addNotification(PHANDLE, "[dot] overview: renderWorkspace not found", CHyprColor{1.0, 0.2, 0.2, 1.0}, 8000);
         throw std::runtime_error("[dot] no renderWorkspace");
     }
 
+    // Une fenêtre opaque seule en plein écran va droit à l'écran, sans renderWorkspace : la vue serait
+    // ouverte mais invisible. Hyprland refait ce choix à chaque image, juste avant cet événement.
+    g_hooks.checks = Event::bus()->m_events.render.preChecks.listen([](PHLMONITOR m) {
+        if (g_overview && g_overview->m_monitor == m)
+            m->m_solitaryClient.reset();
+    });
     g_hooks.pre = Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) {
         if (g_overview && g_overview->m_monitor == m)
             g_overview->preRender();
